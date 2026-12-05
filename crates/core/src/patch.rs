@@ -64,7 +64,10 @@ impl Patch {
                 continue;
             }
             let j = (i..new.len()).find(|&k| padded[k] == new[k]).unwrap_or(new.len());
-            edits.push(Edit { addr: base + i as u32, orig_sha: sha256(&padded[i..j]), new: new[i..j].to_vec() });
+            let Some(addr) = u32::try_from(i).ok().and_then(|o| base.checked_add(o)) else {
+                bail!("The edit at offset {i:#x} does not fit in a 32-bit flash address from base {base:#x}.");
+            };
+            edits.push(Edit { addr, orig_sha: sha256(&padded[i..j]), new: new[i..j].to_vec() });
             i = j;
         }
         Ok(Patch { target: target.into(), base_len: stock.len(), base_sha: sha256(stock), size: new.len(), result_sha: sha256(new), edits })
@@ -233,5 +236,6 @@ pub(crate) mod tests {
         let q = Patch::parse(&p.to_text()).unwrap();
         assert_eq!(q.apply(0x6000, &stock).unwrap(), new);
         assert!(Patch::diff("t", 0x6000, &stock, &stock[..8]).is_err());
+        assert!(Patch::diff("t", 0xFFFF_FFFF, &[0, 0], &[0, 1]).is_err(), "address overflow is an error, not a wrap");
     }
 }
