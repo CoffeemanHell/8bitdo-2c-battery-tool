@@ -1,0 +1,12 @@
+[package]
+name = "bd2c-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "bd2c-cli"
+path = "src/main.rs"
+
+[dependencies]
+bd2c-core = { path = "../core" }

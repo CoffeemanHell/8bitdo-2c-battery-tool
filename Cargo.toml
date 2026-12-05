@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/cli", "crates/gui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+# gpui 0.2.2 pulls xattr 0.2.3, which no longer compiles on Linux against current libc (ENOATTR was removed there).
+# The vendored copy only maps ENOATTR to ENODATA, which is what Linux uses.
+[patch.crates-io]
+xattr = { path = "vendor/xattr" }
+
+[profile.release]
+strip = true

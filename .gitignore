@@ -4,3 +4,5 @@
 *.o
 *.elf
 __pycache__/
+
+bd2c-data/
