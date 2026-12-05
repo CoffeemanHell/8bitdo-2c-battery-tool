@@ -27,12 +27,15 @@ impl Store {
         &self.dir
     }
 
-    /// Writes `<prefix>-<unix seconds>-<nn>.bin`: first to a hidden `.part` file (never over an existing one), read back and
-    /// flushed to disk, then its hash goes into SHA256SUMS, and only then is it renamed to its final name and the
-    /// directory flushed. A reader therefore never sees an unfinished backup, and `list` only trusts files whose hash is in
-    /// SHA256SUMS. A backup that fails any step is removed, so it can't authorize a write.
+    /// Saves `data` as `<prefix>-<unix seconds>-<nn>.bin`, in this order: write a hidden `.part` file (unique per save), flush
+    /// and read it back; link it to the first free final name (a link never replaces an existing file, so a backup another
+    /// save already committed can't be overwritten); flush the directory entries; and only then record its hash in
+    /// SHA256SUMS. `list` accepts a file only if its hash is recorded, so a backup is never eligible before this function
+    /// has finished, and a failure at any step leaves nothing that can authorize a write (a leftover is removed, or emptied
+    /// if it can't be removed).
     pub fn save(&self, prefix: &str, data: &[u8]) -> Result<PathBuf> {
         let io = |e: std::io::Error| crate::error::Error::msg(format!("Can't save the backup in {}: {e}", self.dir.display()));
+        let existing = self.dir.ancestors().find(|a| a.exists()).map(|a| a.to_path_buf());
         std::fs::create_dir_all(&self.dir).map_err(io)?;
         #[cfg(unix)]
         {
@@ -40,22 +43,17 @@ impl Store {
             std::fs::set_permissions(&self.dir, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
         }
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let tag = format!("{secs}-{}", std::process::id());
         let mut n = 0;
-        let (name, part, mut file) = loop {
-            let name = format!("{prefix}-{secs}-{n:02}.bin"); // sorts by time, then by order within a second
-            let part = self.dir.join(format!(".{name}.part"));
-            let taken = self.dir.join(&name).exists();
+        let (part, mut file) = loop {
+            let part = self.dir.join(format!(".{prefix}-{tag}-{n}.part"));
             match std::fs::OpenOptions::new().write(true).create_new(true).open(&part) {
-                Ok(f) if !taken => break (name, part, f),
-                Ok(_) => {
-                    let _ = std::fs::remove_file(&part);
-                    n += 1;
-                }
+                Ok(f) => break (part, f),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
                 Err(e) => return Err(io(e)),
             }
         };
-        let path = self.dir.join(&name);
+        let mut published: Option<PathBuf> = None;
         let mut finish = || -> Result<()> {
             #[cfg(unix)]
             {
@@ -67,23 +65,51 @@ impl Store {
             if std::fs::read(&part).map_err(io)? != data {
                 bail!("{} didn't read back identically.", part.display());
             }
-            let mut sums = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join("SHA256SUMS")).map_err(io)?;
-            writeln!(sums, "{}  {name}", hex(&sha256(data))).map_err(io)?;
-            sums.sync_all().map_err(io)?;
-            std::fs::rename(&part, &path).map_err(io)?;
-            // The directory entry too, and (a first save may have created it) the backup directory's own entry in its parent.
-            // shortcut: std can't flush a directory on Windows; there NTFS journals the entry and the file itself is flushed.
+            let mut n = 0;
+            let (name, path) = loop {
+                let name = format!("{prefix}-{secs}-{n:02}.bin"); // sorts by time, then by order within a second
+                let path = self.dir.join(&name);
+                match std::fs::hard_link(&part, &path) {
+                    Ok(()) => break (name, path),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+                    Err(e) => return Err(io(e)),
+                }
+            };
+            published = Some(path);
+            // The directory entries: the backup directory and every directory a first save had to create, up to the first
+            // one that was already there. shortcut: std can't flush a directory on Windows, where this step is skipped and
+            // only the file itself is flushed; durability of the entry is not verified there.
             #[cfg(unix)]
-            for dir in [Some(self.dir.as_path()), self.dir.parent()].into_iter().flatten() {
-                std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(io)?;
+            for dir in self.dir.ancestors() {
+                sync_dir(dir).map_err(io)?;
+                if Some(dir) == existing.as_deref() {
+                    break;
+                }
             }
-            Ok(())
+            #[cfg(not(unix))]
+            let _ = &existing;
+            // A previous failed append may have left a partial last line: start this record on a line of its own.
+            let mut sums =
+                std::fs::OpenOptions::new().read(true).append(true).create(true).open(self.dir.join("SHA256SUMS")).map_err(io)?;
+            let mut last = *b"\n";
+            let len = sums.metadata().map_err(io)?.len();
+            if len > 0 {
+                use std::io::{Read, Seek, SeekFrom};
+                sums.seek(SeekFrom::Start(len - 1)).map_err(io)?;
+                sums.read_exact(&mut last).map_err(io)?;
+            }
+            let lead = if last[0] == b'\n' { "" } else { "\n" };
+            writeln!(sums, "{lead}{}  {name}", hex(&sha256(data))).map_err(io)?;
+            sums.sync_all().map_err(io)
         };
-        match finish() {
-            Ok(()) => Ok(path),
+        let result = finish();
+        discard(&part); // the hidden copy is not needed once the final name exists
+        match result {
+            Ok(()) => Ok(published.expect("published before the ledger")),
             Err(e) => {
-                discard(&part);
-                discard(&path);
+                if let Some(p) = &published {
+                    discard(p);
+                }
                 Err(e)
             }
         }
@@ -118,4 +144,11 @@ fn discard(path: &std::path::Path) {
     if std::fs::remove_file(path).is_err() && path.exists() {
         let _ = std::fs::OpenOptions::new().write(true).truncate(true).open(path);
     }
+}
+
+/// Flush a directory to disk (Unix). An empty path means the current directory.
+#[cfg(unix)]
+fn sync_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    let dir = if dir.as_os_str().is_empty() { std::path::Path::new(".") } else { dir };
+    std::fs::File::open(dir)?.sync_all()
 }

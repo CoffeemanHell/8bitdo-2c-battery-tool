@@ -27,6 +27,8 @@ pub struct SimDev {
     pub stage_on_boot: bool,
     /// Another unit takes this one's place when it restarts into update mode.
     pub swap_on_boot: Option<Vec<u8>>,
+    /// How many times the device was opened.
+    pub opens: usize,
     /// (address, length) of every write command, in order.
     pub writes: Vec<(u32, usize)>,
 }
@@ -58,6 +60,7 @@ impl Backend for Sim {
 
     fn open(&self, dev: &DeviceInfo, _report_id: u8) -> crate::Result<Box<dyn Channel>> {
         let Handle::Sim(idx) = dev.handle else { unreachable!() };
+        self.0.lock().unwrap()[idx].opens += 1;
         Ok(Box::new(SimChannel { sim: self.clone(), idx }))
     }
 }
@@ -184,6 +187,7 @@ fn controller_dev(f: &Fix, bank_a: &[u8], version: u8) -> SimDev {
         corrupt_write: false,
         stage_on_boot: false,
         swap_on_boot: None,
+        opens: 0,
         writes: vec![],
     }
 }
@@ -201,6 +205,7 @@ fn dongle_dev(bank_a: &[u8]) -> SimDev {
         corrupt_write: false,
         stage_on_boot: false,
         swap_on_boot: None,
+        opens: 0,
         writes: vec![],
     }
 }
@@ -569,4 +574,35 @@ fn only_finished_backups_with_a_recorded_hash_are_eligible() {
     std::fs::write(e.store.dir().join(".dongle-2-00.bin.part"), [9u8; 16]).unwrap();
     let listed: Vec<_> = e.store.list("dongle", 16).into_iter().map(|b| b.path).collect();
     assert_eq!(listed, vec![good]);
+}
+
+#[test]
+fn backup_uses_a_single_handle_for_the_check_and_the_reads() {
+    let e = env("d-one-handle", |f| vec![dongle_dev(&f.d_stock)]);
+    flow::backup(&e.ctx(true), Kind::Dongle).unwrap();
+    assert_eq!(e.with(0, |d| d.opens), 1, "identification and both reads must share the handle that was checked");
+}
+
+#[test]
+fn a_partial_ledger_line_does_not_spoil_the_next_record() {
+    let e = env("store-partial", |_| vec![]);
+    let first = e.store.save("dongle", &[1u8; 16]).unwrap();
+    // A disk-full append once left half a record without its newline.
+    let sums = e.store.dir().join("SHA256SUMS");
+    let mut text = std::fs::read_to_string(&sums).unwrap();
+    text.push_str("deadbeef  dongle-9-00.b");
+    std::fs::write(&sums, text).unwrap();
+    let second = e.store.save("dongle", &[2u8; 16]).unwrap();
+    let listed: Vec<_> = e.store.list("dongle", 16).into_iter().map(|b| b.path).collect();
+    assert_eq!(listed, vec![second, first]);
+}
+
+#[test]
+fn a_relative_store_path_saves() {
+    let dir = std::path::PathBuf::from(format!("bd2c-test-rel-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = Store::new(dir.clone());
+    let saved = store.save("controller", b"x").unwrap();
+    assert!(saved.exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }

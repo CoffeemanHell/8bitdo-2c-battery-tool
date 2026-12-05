@@ -120,6 +120,14 @@ mod usb {
             if desc.vendor_id() != VID || desc.product_id() != PID {
                 continue;
             }
+            // Other pads share this USB ID; they have no HID interface 2 and are not controllers for this app.
+            let interfaces = d
+                .active_config_descriptor()
+                .ok()
+                .map(|c| c.interfaces().flat_map(|i| i.descriptors().map(move |s| (i.number(), s.class_code()))).collect::<Vec<_>>());
+            if !has_vendor_interface(interfaces.as_deref()) {
+                continue;
+            }
             total += 1;
             // Read the HID report descriptor of interface 2 without claiming it.
             let Ok(h) = d.open() else { continue };
@@ -139,6 +147,11 @@ mod usb {
             });
         }
         (out, total)
+    }
+
+    /// `(interface number, class)` pairs of the active configuration, or None if it can't be read (then it may be a 2C).
+    pub fn has_vendor_interface(interfaces: Option<&[(u8, u8)]>) -> bool {
+        interfaces.is_none_or(|i| i.iter().any(|(n, class)| *n == INTERFACE && *class == 3))
     }
 
     pub struct UsbChannel {
@@ -251,6 +264,16 @@ mod tests {
             #[cfg(not(target_os = "linux"))]
             handle: Handle::Sim(bus as usize),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_devices_with_a_vendor_hid_interface_are_counted() {
+        use super::usb::has_vendor_interface;
+        assert!(has_vendor_interface(Some(&[(0, 0xFF), (2, 3)])));
+        assert!(has_vendor_interface(None), "unreadable: may be a 2C, so it counts");
+        assert!(!has_vendor_interface(Some(&[(0, 0xFF), (1, 3)])), "another pad with the same USB ID");
+        assert!(!has_vendor_interface(Some(&[(2, 0xFF)])));
     }
 
     #[test]
