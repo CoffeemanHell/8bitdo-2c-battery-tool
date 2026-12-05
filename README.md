@@ -99,8 +99,7 @@ crates/core      protocol, patch format, safeguards, flows, simulated-device tes
 crates/cli       command-line front end
 crates/gui       the GPUI app
 patches/         our firmware changes, as hashes + new bytes
-firmware/        TC32 assembly sources of the changes and the scripts that produced the patches
-tools/           gen_patches.py: stock image + patched image -> patch file
+firmware/        TC32 assembly sources of the changes and the scripts that build the patched images
 packaging/       Linux udev rules
 docs/            design and notes
 ```

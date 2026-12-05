@@ -20,7 +20,7 @@ Addresses are flash addresses; the app base is `0x6000` on both devices.
   keyboard and media stay, the unused mouse collection goes, and the media report gains a *Battery Strength* field. The
   kernel's `hid-input` driver turns that into a `power_supply` by itself (`CONFIG_HID_BATTERY_STRENGTH`).
 
-The assembly sources are in `firmware/`; `tools/gen_patches.py` turns "stock image + patched image" into the patch
+The assembly sources are in `firmware/`; `bd2c-cli make-patch` turns "stock image + patched image" into the patch
 files under `patches/`.
 
 ## Protocols (64-byte HID reports)
