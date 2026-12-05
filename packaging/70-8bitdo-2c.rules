@@ -1,0 +1,9 @@
+# 8BitDo Ultimate 2C Wireless controller and 2.4 GHz dongle: let the logged-in desktop user talk to them.
+# Install: sudo cp 70-8bitdo-2c.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+# then unplug and replug the devices. (TAG+="uaccess" grants access through systemd-logind to the active local user.)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="2dc8", ATTRS{idProduct}=="310a", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="2dc8", ATTRS{idProduct}=="3208", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="2dc8", ATTRS{idProduct}=="301c", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="045e", ATTRS{idProduct}=="028e", TAG+="uaccess"
+# The wired controller's vendor interface (interface 2) is also reachable through libusb, without detaching xpad.
+SUBSYSTEM=="usb", ATTR{idVendor}=="045e", ATTR{idProduct}=="028e", TAG+="uaccess"

@@ -1,0 +1,46 @@
+//! 8BitDo's original controller firmware 1.09, downloaded only when the user asks, and accepted only if the file's
+//! SHA-256 is the known one. (The server speaks plain HTTP; the hash is what makes it trustworthy.)
+
+use crate::error::{bail, Error, Result};
+use crate::layout::controller::STOCK_DAT_SHA256;
+use crate::patch::{hex, sha256};
+use std::io::Read;
+use std::time::Duration;
+
+const BASE: &str = "http://dl.8bitdo.com:8080";
+const TYPE_ULTIMATE_2C: &str = "75";
+
+/// Bank A of firmware 1.09: the .dat file without its 0x1C-byte header.
+pub fn controller_stock() -> Result<Vec<u8>> {
+    let net = |e: &dyn std::fmt::Display| Error::msg(format!("Couldn't download the firmware: {e}"));
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(60)).build();
+    let mut body = vec![];
+    agent
+        .post(&format!("{BASE}/firmware/select"))
+        .set("Beta", "1")
+        .set("Type", TYPE_ULTIMATE_2C)
+        .send_bytes(&[])
+        .map_err(|e| net(&e))?
+        .into_reader()
+        .take(1 << 20)
+        .read_to_end(&mut body)
+        .map_err(|e| net(&e))?;
+    let list: serde_json::Value = serde_json::from_slice(&body).map_err(|e| net(&e))?;
+    let entry = list["list"].as_array().and_then(|l| l.iter().find(|e| (e["version"].as_f64().unwrap_or(0.0) * 100.0).round() == 109.0));
+    let Some(path) = entry.and_then(|e| e["filePathName"].as_str()) else {
+        bail!("8BitDo's server doesn't list firmware 1.09 for the Ultimate 2C.");
+    };
+    let mut dat = vec![];
+    agent
+        .get(&format!("{BASE}{path}"))
+        .call()
+        .map_err(|e| net(&e))?
+        .into_reader()
+        .take(1 << 22)
+        .read_to_end(&mut dat)
+        .map_err(|e| net(&e))?;
+    if hex(&sha256(&dat)) != STOCK_DAT_SHA256 || dat.len() < 0x1C {
+        bail!("The downloaded file's checksum is not firmware 1.09's, so it was not used.");
+    }
+    Ok(dat[0x1C..].to_vec())
+}

@@ -1,0 +1,50 @@
+name: Release
+
+# Push a tag such as v0.1.0 to build both platforms and publish a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libudev-dev libusb-1.0-0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libfontconfig-dev libvulkan-dev libasound2-dev
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          d=bd2c-${{ github.ref_name }}-linux-x86_64
+          mkdir $d
+          cp target/release/bd2c target/release/bd2c-cli README.md LICENSE NOTICE.md packaging/70-8bitdo-2c.rules $d/
+          tar czf $d.tar.gz $d
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $d = "bd2c-${{ github.ref_name }}-windows-x86_64"
+          New-Item -ItemType Directory $d | Out-Null
+          Copy-Item target/release/bd2c.exe, target/release/bd2c-cli.exe, README.md, LICENSE, NOTICE.md $d
+          Compress-Archive $d "$d.zip"
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            bd2c-*.tar.gz
+            bd2c-*.zip

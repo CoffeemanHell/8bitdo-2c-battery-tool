@@ -1,0 +1,88 @@
+//! Command line front end: the same checks as the GUI. Everything is a dry run unless `--write` is given.
+
+use bd2c_core::flow::{self, Ctx, Goal, Kind, Patches};
+use bd2c_core::store::Store;
+use bd2c_core::transport::SystemBackend;
+use bd2c_core::{fetch, Error};
+use std::time::Duration;
+
+const USAGE: &str = "usage:
+  bd2c-cli devices
+  bd2c-cli backup  <controller|dongle>
+  bd2c-cli install <controller|dongle> [--write --accept-disclaimer] [--download]
+  bd2c-cli restore <controller|dongle> <original|backup> [--write --accept-disclaimer] [--download]
+Everything is a dry run (checks only) unless --write is given. --download fetches 8BitDo's original controller
+firmware 1.09 if no copy is stored locally. Run it with one device connected: the controller by USB cable, or the
+dongle alone with the controller off.";
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let flag = |f: &str| args.iter().any(|a| a == f);
+    let words: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with("--")).collect();
+    let kind = |s: &str| match s {
+        "controller" => Some(Kind::Controller),
+        "dongle" => Some(Kind::Dongle),
+        _ => None,
+    };
+    let store = Store::default_location();
+    let patches = Patches::builtin();
+    let progress = |label: &str, done: u64, total: u64| eprint!("\r{label:<16} {:>3}%", done * 100 / total.max(1));
+    let ctx = Ctx {
+        backend: &SystemBackend,
+        store: &store,
+        patches: &patches,
+        progress: &progress,
+        accepted: flag("--accept-disclaimer"),
+        step: Duration::from_millis(300),
+    };
+    let run = || -> Result<String, Error> {
+        match words.as_slice() {
+            ["devices"] => {
+                let all = flow::scan(&ctx)?;
+                if all.is_empty() {
+                    return Ok("No controller or dongle found.".into());
+                }
+                Ok(all
+                    .iter()
+                    .map(|s| {
+                        format!(
+                            "{:?} ({:?}): {} Backups of this unit: {}.{}",
+                            s.kind,
+                            s.mode,
+                            s.note,
+                            s.backups,
+                            if s.staged_update { " An update is staged." } else { "" }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"))
+            }
+            ["backup", k] if kind(k).is_some() => flow::backup(&ctx, kind(k).unwrap()).map(|p| format!("Saved {}", p.display())),
+            [verb @ ("install" | "restore"), k, rest @ ..] if kind(k).is_some() => {
+                let k = kind(k).unwrap();
+                let goal = match (*verb, rest) {
+                    ("install", []) => Goal::Install,
+                    ("restore", ["original"]) => Goal::RestoreOriginal,
+                    ("restore", ["backup"]) => Goal::RestoreBackup,
+                    _ => return Err(Error::msg(USAGE)),
+                };
+                let write = flag("--write");
+                let mut r = flow::change(&ctx, k, goal, write, None);
+                if matches!(r, Err(Error::NeedStock)) && flag("--download") {
+                    eprintln!("Downloading 8BitDo's original firmware 1.09...");
+                    let stock = fetch::controller_stock()?;
+                    r = flow::change(&ctx, k, goal, write, Some(&stock));
+                }
+                r.map(|r| r.message)
+            }
+            _ => Err(Error::msg(USAGE)),
+        }
+    };
+    match run() {
+        Ok(m) => println!("\n{m}"),
+        Err(e) => {
+            eprintln!("\n{e}");
+            std::process::exit(1);
+        }
+    }
+}
