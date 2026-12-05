@@ -14,14 +14,21 @@ const TYPE_ULTIMATE_2C: &str = "75";
 pub fn controller_stock() -> Result<Vec<u8>> {
     let net = |e: &dyn std::fmt::Display| Error::msg(format!("Couldn't download the firmware: {e}"));
     // Redirects are followed by hand below, and only within the update server.
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(60)).redirects(0).build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(60)))
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .http_status_as_error(false)
+        .build()
+        .into();
     let mut body = vec![];
     agent
         .post(&format!("{BASE}/firmware/select"))
-        .set("Beta", "1")
-        .set("Type", TYPE_ULTIMATE_2C)
-        .send_bytes(&[])
+        .header("Beta", "1")
+        .header("Type", TYPE_ULTIMATE_2C)
+        .send_empty()
         .map_err(|e| net(&e))?
+        .into_body()
         .into_reader()
         .take(1 << 20)
         .read_to_end(&mut body)
@@ -47,13 +54,13 @@ fn get_same_origin(agent: &ureq::Agent, path: &str) -> std::result::Result<Vec<u
     let mut url = format!("{BASE}{path}");
     for _ in 0..5 {
         let resp = agent.get(&url).call().map_err(|e| e.to_string())?;
-        match resp.status() {
+        match resp.status().as_u16() {
             200 => {
                 let mut dat = vec![];
-                resp.into_reader().take(1 << 22).read_to_end(&mut dat).map_err(|e| e.to_string())?;
+                resp.into_body().into_reader().take(1 << 22).read_to_end(&mut dat).map_err(|e| e.to_string())?;
                 return Ok(dat);
             }
-            301 | 302 | 303 | 307 | 308 => match resp.header("Location") {
+            301 | 302 | 303 | 307 | 308 => match resp.headers().get("Location").and_then(|v| v.to_str().ok()) {
                 Some(loc) if plain_path(loc) => url = format!("{BASE}{loc}"),
                 _ => return Err("the server redirected to another address, which was refused".into()),
             },

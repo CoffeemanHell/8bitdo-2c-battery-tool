@@ -12,6 +12,6 @@ repository contains no 8BitDo firmware: `patches/` holds our own bytes and SHA-2
 | [flyskywhy/tc32](https://github.com/flyskywhy/tc32) | see that repository | Telink TC32 assembler, linker and objcopy, only to rebuild the patches (`firmware/`). Not distributed here. |
 | [GPUI](https://crates.io/crates/gpui) (Zed Industries) | Apache-2.0 | The GUI toolkit. |
 | [xattr](https://crates.io/crates/xattr) | MIT OR Apache-2.0 | `vendor/xattr`: a vendored copy with one line changed (ENOATTR to ENODATA). |
-| hidapi, rusb, sha2, ureq, serde_json, dirs | MIT / Apache-2.0 / BSD | Crates from crates.io, see `Cargo.lock`. |
+| hidapi, rusb, sha2, ureq, serde_json | MIT / Apache-2.0 / BSD | Crates from crates.io, see `Cargo.lock`. |
 
 The color palette of the GUI follows Zed's One Dark theme.
