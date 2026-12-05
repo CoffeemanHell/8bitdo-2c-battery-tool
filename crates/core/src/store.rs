@@ -99,17 +99,28 @@ impl Store {
                 sums.read_exact(&mut last).map_err(io)?;
             }
             let lead = if last[0] == b'\n' { "" } else { "\n" };
-            writeln!(sums, "{lead}{}  {name}", hex(&sha256(data))).map_err(io)?;
-            sums.sync_all().map_err(io)
+            // One write call per record: an O_APPEND write of this size is not interleaved with another process's append.
+            // shortcut: no lock between the CLI and the GUI saving at the very same moment beyond that.
+            let record = format!("{lead}{}  {name}\n", hex(&sha256(data)));
+            sums.write_all(record.as_bytes()).map_err(io)?;
+            sums.sync_all().map_err(io)?;
+            // The ledger may just have been created: its directory entry must survive a crash too.
+            #[cfg(unix)]
+            sync_dir(&self.dir).map_err(io)?;
+            Ok(())
         };
-        let result = finish();
-        discard(&part); // the hidden copy is not needed once the final name exists
-        match result {
-            Ok(()) => Ok(published.expect("published before the ledger")),
+        match finish() {
+            Ok(()) => {
+                // The hidden name is only a second link to the committed file: remove it, never touch its contents.
+                let _ = std::fs::remove_file(&part);
+                Ok(published.expect("published before the ledger"))
+            }
             Err(e) => {
+                // Both names share one inode: emptying the published one (if it can't be removed) empties the hidden one too.
                 if let Some(p) = &published {
                     discard(p);
                 }
+                let _ = std::fs::remove_file(&part);
                 Err(e)
             }
         }
