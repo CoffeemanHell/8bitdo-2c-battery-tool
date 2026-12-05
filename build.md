@@ -1,11 +1,18 @@
 # Building
 
-Needs a current stable Rust toolchain. On Linux also:
+Needs a current stable Rust toolchain. On Linux it also needs the development files (headers) of these libraries, plus
+`pkg-config`:
 
-```sh
-sudo apt install pkg-config libudev-dev libusb-1.0-0-dev libxkbcommon-dev libxkbcommon-x11-dev \
-  libwayland-dev libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libfontconfig-dev libvulkan-dev
-```
+`libudev`, `libusb-1.0`, `xkbcommon`, `xkbcommon-x11`, `wayland`, `xcb` (with `x11-xcb` and `xcb-xkb`), `fontconfig`,
+the Vulkan loader, `ALSA`.
+
+| Distribution | Packages |
+|---|---|
+| Debian / Ubuntu | `pkg-config libudev-dev libusb-1.0-0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libfontconfig-dev libvulkan-dev libasound2-dev` |
+| Fedora | `pkgconf-pkg-config systemd-devel libusb1-devel libxkbcommon-devel libxkbcommon-x11-devel wayland-devel libxcb-devel libX11-devel fontconfig-devel vulkan-loader-devel alsa-lib-devel` |
+| Arch | `pkgconf systemd-libs libusb libxkbcommon libxkbcommon-x11 wayland libxcb libx11 fontconfig vulkan-icd-loader alsa-lib` |
+
+Windows needs nothing besides Rust and the MSVC build tools.
 
 ```sh
 cargo test --workspace --locked        # the core is tested against a simulated device
