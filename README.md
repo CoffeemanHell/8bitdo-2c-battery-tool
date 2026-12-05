@@ -2,8 +2,8 @@
 
 Installs custom firmware on the **8BitDo Ultimate 2C Wireless** controller (firmware 1.09) and its **2.4 GHz dongle**
 (firmware 1.03), so the controller's battery level shows up in your operating system as a normal HID battery when you
-play over the dongle. Linux and Windows, Rust + [GPUI](https://www.gpui.rs/). The original firmware can always be put
-back.
+play over the dongle. Linux and Windows, Rust + [GPUI](https://www.gpui.rs/). The original firmware can be put back
+while you still have the backup (the dongle's original comes only from it: keep `bd2c-data/`).
 
 > **Use at your own risk.** No warranty. Flashing probably voids your warranty and breaks 8BitDo's own apps while the
 > custom firmware is installed. Not affiliated with or endorsed by 8BitDo.
@@ -13,9 +13,11 @@ back.
 1. Connect **one** device: the controller by USB cable, or the dongle alone with the controller turned off.
 2. Tick the disclaimer and press **Install battery firmware**. The app backs the device up first if it has no backup,
    checks, and shows what it would change. **Write it** is a second, explicit click.
-3. To undo: **Restore original firmware** or **Restore latest backup**.
+3. To undo: **Restore original firmware**, or **Restore latest backup** (it skips backups whose firmware the app doesn't
+   recognise; for those use **Restore original firmware**).
 
-Command line: `bd2c-cli devices | backup | install | restore` (dry run unless `--write --accept-disclaimer`).
+Command line: `bd2c-cli devices | backup | install | restore` (dry run unless `--write --accept-disclaimer`). A dry run
+never writes to the device, but `install` and `restore original` may save a backup into `bd2c-data/`.
 
 Linux: install the udev rule, then replug the devices.
 

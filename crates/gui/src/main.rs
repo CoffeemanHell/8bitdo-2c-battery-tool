@@ -158,24 +158,38 @@ impl Tool {
         self.start(
             "Checking…",
             cx,
-            move |ctx| {
+            move |ctx| -> Result<(Option<std::path::PathBuf>, Result<flow::Report, Error>), Error> {
                 // The same-unit backup the write requires is taken here, once, when the unit has none.
                 let saved = if goal == Goal::RestoreBackup { None } else { flow::ensure_backup(ctx, kind)? };
-                flow::change_for(ctx, kind, goal, false, stock.as_deref().map(|v| v.as_slice()), &expect).map(|mut r| {
-                    if let Some(p) = saved {
-                        r.message = format!("Backed up this device first: {}\n\n{}", p.display(), r.message);
-                    }
-                    r
-                })
+                Ok((saved, flow::change_for(ctx, kind, goal, false, stock.as_deref().map(|v| v.as_slice()), &expect)))
             },
-            move |this, r, _| match r {
-                Ok(r) if r.pending => {
-                    this.pending =
-                        Some(Pending { kind, goal, summary: r.message, expect: Expect { unit: Some(r.unit), target: Some(r.target) } })
+            move |this, r, _| {
+                let (saved, r) = match r {
+                    Ok(x) => x,
+                    Err(e) => return this.message = Some((true, e.to_string())),
+                };
+                // Whatever the check found, the user is told where the backup went, and the device list counts it.
+                let note = saved.map(|p| format!("Backed up this device first: {}", p.display()));
+                if note.is_some() {
+                    this.devices.iter_mut().filter(|s| s.kind == Some(kind)).for_each(|s| s.backups += 1);
                 }
-                Ok(r) => this.message = Some((false, r.message)),
-                Err(Error::NeedStock { unit }) => this.download = Some((kind, goal, unit)),
-                Err(e) => this.message = Some((true, e.to_string())),
+                let with_note = |text: String| match &note {
+                    Some(n) => format!("{n}\n\n{text}"),
+                    None => text,
+                };
+                match r {
+                    Ok(r) if r.pending => {
+                        this.message = note.map(|n| (false, n));
+                        this.pending =
+                            Some(Pending { kind, goal, summary: r.message, expect: Expect { unit: Some(r.unit), target: Some(r.target) } })
+                    }
+                    Ok(r) => this.message = Some((false, with_note(r.message))),
+                    Err(Error::NeedStock { unit }) => {
+                        this.message = note.map(|n| (false, n));
+                        this.download = Some((kind, goal, unit))
+                    }
+                    Err(e) => this.message = Some((true, with_note(e.to_string()))),
+                }
             },
         );
     }
