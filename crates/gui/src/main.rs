@@ -133,11 +133,16 @@ impl Tool {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.start("Reading the device…", cx, flow::scan, |this, r, _| match r {
-            Ok(d) => this.devices = d,
-            Err(e) => {
-                this.devices.clear();
-                this.message = Some((true, e.to_string()));
+        self.start("Reading the device…", cx, flow::scan, |this, r, _| {
+            // The device set may have changed: a confirmation shown for an earlier one no longer applies.
+            this.pending = None;
+            this.download = None;
+            match r {
+                Ok(d) => this.devices = d,
+                Err(e) => {
+                    this.devices.clear();
+                    this.message = Some((true, e.to_string()));
+                }
             }
         });
     }
