@@ -401,7 +401,7 @@ pub struct Saved {
     pub path: std::path::PathBuf,
     /// The firmware it holds isn't one the app recognises: the raw image is kept, but "restore latest backup" skips it.
     /// "Restore original" can still get the device back to stock, but only if an original image is available
-    /// (on the device, in another backup, or for the controller by download).
+    /// (on the device, in a backup, or for the controller by download).
     pub unrecognised: bool,
 }
 
@@ -409,7 +409,7 @@ impl Saved {
     /// One line for the user: where it went, and what it can and cannot be used for.
     pub fn note(&self) -> String {
         let extra = if self.unrecognised {
-            " Its firmware isn't one this app recognises: the image is kept, but Restore latest backup won't restore it. Restore original firmware works only if an original image is available (in another backup, or for the controller by download)."
+            " Its firmware isn't one this app recognises: the image is kept, but Restore latest backup won't restore it. Restore original firmware works only if an original image is available (in a backup, or for the controller by download)."
         } else {
             ""
         };
