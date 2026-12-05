@@ -42,6 +42,9 @@ struct Pending {
     expect: Expect,
 }
 
+/// What one check returns: the backup it took (if any), the check's own result, and the devices read again after a backup.
+type Checked = (Option<std::path::PathBuf>, Result<flow::Report, Error>, Option<Vec<flow::Status>>);
+
 struct Tool {
     accepted: bool,
     devices: Vec<Status>,
@@ -57,6 +60,8 @@ struct Tool {
     /// The original controller firmware is needed and may be downloaded.
     download: Option<(Kind, Goal, [u8; 32])>,
     stock: Option<Arc<Vec<u8>>>,
+    /// Where the automatic backup of this check went; kept through a firmware download, dropped on Refresh.
+    backup_note: Option<String>,
 }
 
 fn with_ctx<R>(accepted: bool, progress: Progress, f: impl FnOnce(&Ctx) -> R) -> R {
@@ -95,6 +100,7 @@ impl Tool {
             pending: None,
             download: None,
             stock: None,
+            backup_note: None,
         };
         t.refresh(cx);
         t
@@ -140,6 +146,7 @@ impl Tool {
             // The device set may have changed: a confirmation shown for an earlier one no longer applies.
             this.pending = None;
             this.download = None;
+            this.backup_note = None;
             match r {
                 Ok(d) => this.devices = d,
                 Err(e) => {
@@ -158,21 +165,26 @@ impl Tool {
         self.start(
             "Checking…",
             cx,
-            move |ctx| -> Result<(Option<std::path::PathBuf>, Result<flow::Report, Error>), Error> {
+            move |ctx| -> Result<Checked, Error> {
                 // The same-unit backup the write requires is taken here, once, when the unit has none.
                 let saved = if goal == Goal::RestoreBackup { None } else { flow::ensure_backup(ctx, kind)? };
-                Ok((saved, flow::change_for(ctx, kind, goal, false, stock.as_deref().map(|v| v.as_slice()), &expect)))
+                // A new backup changes the unit's count: read the devices again rather than guess which row it belongs to.
+                let devices = saved.as_ref().and_then(|_| flow::scan(ctx).ok());
+                Ok((saved, flow::change_for(ctx, kind, goal, false, stock.as_deref().map(|v| v.as_slice()), &expect), devices))
             },
             move |this, r, _| {
-                let (saved, r) = match r {
+                let (saved, r, devices) = match r {
                     Ok(x) => x,
                     Err(e) => return this.message = Some((true, e.to_string())),
                 };
-                // Whatever the check found, the user is told where the backup went, and the device list counts it.
-                let note = saved.map(|p| format!("Backed up this device first: {}", p.display()));
-                if note.is_some() {
-                    this.devices.iter_mut().filter(|s| s.kind == Some(kind)).for_each(|s| s.backups += 1);
+                if let Some(d) = devices {
+                    this.devices = d;
                 }
+                if let Some(p) = saved {
+                    this.backup_note = Some(format!("Backed up this device first: {}", p.display()));
+                }
+                // Whatever the check found, the user is told where the backup went.
+                let note = this.backup_note.clone();
                 let with_note = |text: String| match &note {
                     Some(n) => format!("{n}\n\n{text}"),
                     None => text,
