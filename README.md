@@ -27,7 +27,7 @@ Enforced in `bd2c-core`, not just recommended. Every write goes through these, i
 1. The disclaimer is accepted (the GUI checkbox, or `--accept-disclaimer`). A check (dry run) needs no acceptance.
 2. **Exactly one** supported device is connected, and it is the one asked for. A dongle with a controller connected
    through it is never written.
-3. A **backup of that very unit** exists (same bootloader, same address/calibration). Take one first.
+3. A **backup of that very unit** exists (same bootloader, same address/calibration). The app takes it for you when the unit has none (CLI: `backup`).
 4. No firmware update is **staged** on the device (it would overwrite the new firmware at the next start).
 5. The firmware on the device is one the app **recognises by SHA-256**. For an unrecognised controller it must report
    version 1.09; any other version is refused.
@@ -58,8 +58,8 @@ has a checksum file for them (`SHA256SUMS`, or `SHA256SUMS-<commit>` on the roll
 
 1. **Controller:** connect it by USB cable. **Dongle:** plug it in alone, with the controller turned off. Only one
    device at a time.
-2. Tick the disclaimer, press **Back up**, then **Install battery firmware**. The app first *checks* and shows what it
-   would change; **Write it** is a second, explicit click.
+2. Tick the disclaimer and press **Install battery firmware**. The app backs the device up first if it has no backup,
+   then *checks* and shows what it would change; **Write it** is a second, explicit click.
 3. To undo: **Restore original firmware**, or **Restore latest backup**.
 
 The command line does the same: `bd2c-cli devices`, `backup`, `install`, `restore` (dry run unless `--write`).

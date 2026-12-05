@@ -9,7 +9,7 @@ use std::time::Duration;
 
 const USAGE: &str = "usage:
   bd2c-cli devices
-  bd2c-cli backup  <controller|dongle>
+  bd2c-cli backup  <controller|dongle>      (install and restore original take one first when the unit has none)
   bd2c-cli install <controller|dongle> [--write --accept-disclaimer] [--download]
   bd2c-cli restore <controller|dongle> <original|backup> [--write --accept-disclaimer] [--download]
   bd2c-cli make-patch <controller|dongle> <base-address> <stock.bin> <patched.bin> <out.patch>   (maintainers; no device)
@@ -91,6 +91,11 @@ fn main() {
                     _ => return Err(Error::msg(USAGE)),
                 };
                 let write = flag("--write");
+                if goal != Goal::RestoreBackup {
+                    if let Some(p) = flow::ensure_backup(&ctx, k)? {
+                        eprintln!("\nBacked up this device first: {}", p.display());
+                    }
+                }
                 let mut r = flow::change(&ctx, k, goal, write, None);
                 if let (Err(Error::NeedStock { unit }), true) = (&r, flag("--download")) {
                     // The retry may only reach the unit that asked for the download.

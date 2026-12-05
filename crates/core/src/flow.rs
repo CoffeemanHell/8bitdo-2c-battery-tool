@@ -396,6 +396,19 @@ pub fn backup(ctx: &Ctx, k: Kind) -> Result<std::path::PathBuf> {
     r
 }
 
+/// The backup a write needs, taken only when it is missing: the unit has none, or its firmware isn't recognised (the
+/// state is worth keeping). Another backup of firmware already backed up would only add a copy. `None`: nothing was
+/// taken, either because one exists or because there isn't exactly one device of this kind (the checks that follow
+/// say why).
+pub fn ensure_backup(ctx: &Ctx, k: Kind) -> Result<Option<std::path::PathBuf>> {
+    let all = scan(ctx)?;
+    let [s] = all.as_slice() else { return Ok(None) };
+    if s.kind != Some(k) || (s.backups > 0 && s.state != Some(FwState::Unknown)) {
+        return Ok(None);
+    }
+    backup(ctx, k).map(Some)
+}
+
 fn backup_inner(ctx: &Ctx, k: Kind) -> Result<std::path::PathBuf> {
     let (_, mut dev) = target_device(ctx, k)?;
     let n = flash_size(k);

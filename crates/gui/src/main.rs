@@ -150,21 +150,6 @@ impl Tool {
         });
     }
 
-    fn backup(&mut self, kind: Kind, cx: &mut Context<Self>) {
-        self.start(
-            "Backing up (reads the whole flash twice)…",
-            cx,
-            move |ctx| flow::backup(ctx, kind),
-            |this, r, cx| {
-                this.message = Some(match r {
-                    Ok(p) => (false, format!("Backup saved: {}", p.display())),
-                    Err(e) => (true, e.to_string()),
-                });
-                this.refresh(cx);
-            },
-        );
-    }
-
     /// The check: nothing is written. If it passes, the user sees what would change and confirms.
     fn check(&mut self, kind: Kind, goal: Goal, expect: Expect, cx: &mut Context<Self>) {
         self.pending = None;
@@ -173,7 +158,16 @@ impl Tool {
         self.start(
             "Checking…",
             cx,
-            move |ctx| flow::change_for(ctx, kind, goal, false, stock.as_deref().map(|v| v.as_slice()), &expect),
+            move |ctx| {
+                // The same-unit backup the write requires is taken here, once, when the unit has none.
+                let saved = if goal == Goal::RestoreBackup { None } else { flow::ensure_backup(ctx, kind)? };
+                flow::change_for(ctx, kind, goal, false, stock.as_deref().map(|v| v.as_slice()), &expect).map(|mut r| {
+                    if let Some(p) = saved {
+                        r.message = format!("Backed up this device first: {}\n\n{}", p.display(), r.message);
+                    }
+                    r
+                })
+            },
             move |this, r, _| match r {
                 Ok(r) if r.pending => {
                     this.pending =
@@ -303,12 +297,20 @@ impl Render for Tool {
         let kind = target.map(|t| t.0).unwrap_or(Kind::Controller);
         let (label, done, total) = self.progress.lock().unwrap().clone();
 
+        // One notice for the whole situation, shown to the right of the device list.
+        let warning = (self.devices.len() > 1).then(|| {
+            let names: Vec<_> = self.devices.iter().map(|s| kind_name(s.kind)).collect();
+            format!(
+                "⚠ {} devices are connected ({}). Writing needs exactly one: unplug the others, then press Refresh.",
+                names.len(),
+                names.join(" + ")
+            )
+        });
         let devices = if self.devices.is_empty() {
             vec![div().text_sm().text_color(rgb(MUTED)).child(
                 "No controller or dongle found. Connect the controller by USB cable, or the dongle on its own with the controller turned off.",
             )]
         } else {
-            let several = self.devices.len() > 1;
             self.devices
                 .iter()
                 .map(|s| {
@@ -334,22 +336,7 @@ impl Render for Tool {
                             }),
                         ),
                     );
-                    div().flex().items_center().justify_between().gap_3().child(info).when(several, |d| {
-                        d.child(
-                            div()
-                                .max_w_80()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(rgba(BAD << 8 | 0x99))
-                                .bg(rgba(BAD << 8 | 0x26))
-                                .text_xs()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(BAD))
-                                .child("⚠ Two devices connected: unplug one, then press Refresh"),
-                        )
-                    })
+                    info
                 })
                 .collect()
         };
@@ -421,7 +408,27 @@ impl Render for Tool {
                                 ),
                         ),
                     )
-                    .child(panel("Device").child(body().children(devices)))
+                    .child(panel("Device").child(body().child(
+                        div().flex().items_start().justify_between().gap_3().child(div().flex().flex_col().gap_2().children(devices)).when(
+                            warning.is_some(),
+                            |d| {
+                                d.child(
+                                    div()
+                                        .max_w_80()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(rgba(BAD << 8 | 0x99))
+                                        .bg(rgba(BAD << 8 | 0x26))
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(BAD))
+                                        .child(warning.clone().unwrap_or_default()),
+                                )
+                            },
+                        ),
+                    )))
                     .child(
                         panel("Actions").child(
                             div()
@@ -429,7 +436,6 @@ impl Render for Tool {
                                 .flex_wrap()
                                 .gap_2()
                                 .p_3()
-                                .child(button("backup", "Back up", idle && has_target, Style::Subtle, cx, move |this, cx| this.backup(kind, cx)))
                                 .child(button("install", "Install battery firmware", idle && has_target, Style::Primary, cx, move |this, cx| {
                                     this.check(kind, Goal::Install, Expect::default(), cx)
                                 }))
