@@ -1,6 +1,6 @@
 //! Patch files: our new bytes plus the SHA-256 of every stock range they replace, so the repository carries no 8BitDo code.
 //!
-//! Format (see tools/gen_patches.py):
+//! Format (written by `Patch::to_text`, made by `Patch::diff`; `bd2c-cli make-patch` is the maintainer front end):
 //! ```text
 //! target controller|dongle
 //! base-len N / base-sha256 H     the stock image the patch applies to (padded with 0xFF up to `size`)
@@ -48,6 +48,47 @@ pub struct Patch {
 }
 
 impl Patch {
+    /// The patch that turns `stock` into `new` (maintainer side). Only contiguous runs of differing bytes become edits;
+    /// `stock` is padded with 0xFF up to `new`'s length first. `base` is the flash address of the image start.
+    pub fn diff(target: &str, base: u32, stock: &[u8], new: &[u8]) -> Result<Patch> {
+        if new.len() < stock.len() {
+            bail!("The patched image is shorter than the stock image.");
+        }
+        let mut padded = stock.to_vec();
+        padded.resize(new.len(), 0xFF);
+        let mut edits = vec![];
+        let mut i = 0;
+        while i < new.len() {
+            if padded[i] == new[i] {
+                i += 1;
+                continue;
+            }
+            let j = (i..new.len()).find(|&k| padded[k] == new[k]).unwrap_or(new.len());
+            let Some(addr) = u32::try_from(i).ok().and_then(|o| base.checked_add(o)) else {
+                bail!("The edit at offset {i:#x} does not fit in a 32-bit flash address from base {base:#x}.");
+            };
+            edits.push(Edit { addr, orig_sha: sha256(&padded[i..j]), new: new[i..j].to_vec() });
+            i = j;
+        }
+        Ok(Patch { target: target.into(), base_len: stock.len(), base_sha: sha256(stock), size: new.len(), result_sha: sha256(new), edits })
+    }
+
+    /// The patch file text, in the format `parse` reads.
+    pub fn to_text(&self) -> String {
+        let mut out = format!(
+            "# bd2c patch v1: <flash address> <length> <sha256 of the original bytes> <new bytes, hex>\ntarget {}\nbase-len {}\nbase-sha256 {}\nsize {}\nresult-sha256 {}\n",
+            self.target,
+            self.base_len,
+            hex(&self.base_sha),
+            self.size,
+            hex(&self.result_sha)
+        );
+        for e in &self.edits {
+            out += &format!("{:#x} {} {} {}\n", e.addr, e.new.len(), hex(&e.orig_sha), hex(&e.new));
+        }
+        out
+    }
+
     pub fn parse(text: &str) -> Result<Patch> {
         let (mut target, mut base_len, mut base_sha, mut size, mut result_sha) = (None, None, None, None, None);
         let mut edits = vec![];
@@ -180,5 +221,21 @@ pub(crate) mod tests {
         assert_eq!(q.apply(0x6000, &stock).unwrap(), p.apply(0x6000, &stock).unwrap());
         assert!(Patch::parse("target t\n").is_err());
         assert!(Patch::parse(&text.replace("aabb", "aab")).is_err());
+    }
+
+    #[test]
+    fn diff_to_text_parse_apply_roundtrip() {
+        let stock: Vec<u8> = (0..64u32).map(|i| (i * 7) as u8).collect();
+        let mut new = stock.clone();
+        new[3..6].copy_from_slice(&[0, 0, 0]);
+        new[10] ^= 0xFF;
+        new.extend_from_slice(&[1, 2, 0xFF, 4]);
+        let p = Patch::diff("t", 0x6000, &stock, &new).unwrap();
+        let spans: Vec<_> = p.edits.iter().map(|e| (e.addr, e.new.len())).collect();
+        assert_eq!(spans, [(0x6003, 3), (0x600A, 1), (0x6040, 2), (0x6043, 1)], "unchanged bytes between runs are left out");
+        let q = Patch::parse(&p.to_text()).unwrap();
+        assert_eq!(q.apply(0x6000, &stock).unwrap(), new);
+        assert!(Patch::diff("t", 0x6000, &stock, &stock[..8]).is_err());
+        assert!(Patch::diff("t", 0xFFFF_FFFF, &[0, 0], &[0, 1]).is_err(), "address overflow is an error, not a wrap");
     }
 }

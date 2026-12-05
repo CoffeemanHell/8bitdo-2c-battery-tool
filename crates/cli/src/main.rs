@@ -1,6 +1,7 @@
 //! Command line front end: the same checks as the GUI. Everything is a dry run unless `--write` is given.
 
 use bd2c_core::flow::{self, Ctx, Expect, Goal, Kind, Patches};
+use bd2c_core::patch::Patch;
 use bd2c_core::store::Store;
 use bd2c_core::transport::SystemBackend;
 use bd2c_core::{fetch, Error};
@@ -11,8 +12,9 @@ const USAGE: &str = "usage:
   bd2c-cli backup  <controller|dongle>
   bd2c-cli install <controller|dongle> [--write --accept-disclaimer] [--download]
   bd2c-cli restore <controller|dongle> <original|backup> [--write --accept-disclaimer] [--download]
-Everything is a dry run (checks only) unless --write is given. --download fetches 8BitDo's original controller
-firmware 1.09 if no copy is stored locally. Run it with one device connected: the controller by USB cable, or the
+  bd2c-cli make-patch <controller|dongle> <base-address> <stock.bin> <patched.bin> <out.patch>   (maintainers; no device)
+The device commands are a dry run (checks only) unless --write is given; make-patch writes <out.patch>
+and touches no device. --download fetches 8BitDo's original controller firmware 1.09 if no copy is stored locally. Run it with one device connected: the controller by USB cable, or the
 dongle alone with the controller off.";
 
 fn main() {
@@ -24,6 +26,28 @@ fn main() {
         "dongle" => Some(Kind::Dongle),
         _ => None,
     };
+    // Maintainer command: needs neither the stored backups nor the embedded patches, so it runs before they are set up.
+    if let ["make-patch", k, base, stock, patched, out] = words.as_slice() {
+        let r = (|| -> Result<String, Error> {
+            let base = base.strip_prefix("0x").map_or(base.parse().ok(), |h| u32::from_str_radix(h, 16).ok());
+            let base = base.ok_or_else(|| Error::msg(USAGE))?;
+            if kind(k).is_none() {
+                return Err(Error::msg(USAGE));
+            }
+            let read = |p: &str| std::fs::read(p).map_err(|e| Error::msg(format!("{p}: {e}")));
+            let patch = Patch::diff(k, base, &read(stock)?, &read(patched)?)?;
+            std::fs::write(out, patch.to_text()).map_err(|e| Error::msg(format!("{out}: {e}")))?;
+            Ok(format!("{out}: {} edits", patch.edits.len()))
+        })();
+        match r {
+            Ok(m) => println!("{m}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let store = Store::default_location();
     let patches = Patches::builtin();
     let progress = |label: &str, done: u64, total: u64| eprint!("\r{label:<16} {:>3}%", done * 100 / total.max(1));
