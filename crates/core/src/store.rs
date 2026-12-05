@@ -71,15 +71,19 @@ impl Store {
             writeln!(sums, "{}  {name}", hex(&sha256(data))).map_err(io)?;
             sums.sync_all().map_err(io)?;
             std::fs::rename(&part, &path).map_err(io)?;
+            // The directory entry too, and (a first save may have created it) the backup directory's own entry in its parent.
+            // shortcut: std can't flush a directory on Windows; there NTFS journals the entry and the file itself is flushed.
             #[cfg(unix)]
-            std::fs::File::open(&self.dir).and_then(|d| d.sync_all()).map_err(io)?; // the directory entry too
+            for dir in [Some(self.dir.as_path()), self.dir.parent()].into_iter().flatten() {
+                std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(io)?;
+            }
             Ok(())
         };
         match finish() {
             Ok(()) => Ok(path),
             Err(e) => {
-                let _ = std::fs::remove_file(&part);
-                let _ = std::fs::remove_file(&path);
+                discard(&part);
+                discard(&path);
                 Err(e)
             }
         }
@@ -106,5 +110,12 @@ impl Store {
                 (data.len() == len && ledger.lines().any(|l| l == recorded)).then_some(Backup { path, data })
             })
             .collect()
+    }
+}
+
+/// Remove a file of a failed save. If it can't be removed it is emptied, so a full-length leftover can never pass `list`.
+fn discard(path: &std::path::Path) {
+    if std::fs::remove_file(path).is_err() && path.exists() {
+        let _ = std::fs::OpenOptions::new().write(true).truncate(true).open(path);
     }
 }
