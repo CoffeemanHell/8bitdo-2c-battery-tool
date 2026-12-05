@@ -301,7 +301,8 @@ fn refuses_write_without_disclaimer_and_without_backup() {
 fn ensure_backup_takes_one_only_when_missing() {
     let e = env("c-ensure", |f| vec![controller_dev(f, &f.c_stock, 109)]);
     let saved = flow::ensure_backup(&e.ctx(false), Kind::Controller).unwrap().expect("no backup yet, so one is taken");
-    assert_eq!(std::fs::read(saved).unwrap(), e.flash(0));
+    assert_eq!(std::fs::read(&saved.path).unwrap(), e.flash(0));
+    assert!(!saved.unrecognised && saved.note().contains("Backed up this device first"));
     assert!(flow::ensure_backup(&e.ctx(false), Kind::Controller).unwrap().is_none(), "recognised firmware, backup exists");
     assert!(flow::ensure_backup(&e.ctx(false), Kind::Dongle).unwrap().is_none(), "another kind is not this device");
     // With the backup in place the install passes its checks.

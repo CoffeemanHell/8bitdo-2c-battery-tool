@@ -43,7 +43,7 @@ struct Pending {
 }
 
 /// What one check returns: the backup it took (if any), the check's own result, and the devices read again after a backup.
-type Checked = (Option<std::path::PathBuf>, Result<flow::Report, Error>, Option<Vec<flow::Status>>);
+type Checked = (Option<flow::Saved>, Result<flow::Report, Error>, Option<Vec<flow::Status>>);
 
 struct Tool {
     accepted: bool,
@@ -157,8 +157,15 @@ impl Tool {
         });
     }
 
-    /// The check: nothing is written. If it passes, the user sees what would change and confirms.
+    /// The check the user asked for: a new operation, so a backup note from an earlier one no longer applies.
     fn check(&mut self, kind: Kind, goal: Goal, expect: Expect, cx: &mut Context<Self>) {
+        self.backup_note = None;
+        self.run_check(kind, goal, expect, cx);
+    }
+
+    /// The check: nothing is written. If it passes, the user sees what would change and confirms. Also the retry after a
+    /// firmware download, which keeps the note of the backup its first run took.
+    fn run_check(&mut self, kind: Kind, goal: Goal, expect: Expect, cx: &mut Context<Self>) {
         self.pending = None;
         self.download = None;
         let stock = self.stock.clone();
@@ -180,8 +187,8 @@ impl Tool {
                 if let Some(d) = devices {
                     this.devices = d;
                 }
-                if let Some(p) = saved {
-                    this.backup_note = Some(format!("Backed up this device first: {}", p.display()));
+                if let Some(saved) = saved {
+                    this.backup_note = Some(saved.note());
                 }
                 // Whatever the check found, the user is told where the backup went.
                 let note = this.backup_note.clone();
@@ -235,7 +242,7 @@ impl Tool {
                 Ok(s) => {
                     this.stock = Some(Arc::new(s));
                     // The retry may only reach the unit that asked for the download.
-                    this.check(kind, goal, Expect { unit: Some(unit), ..Default::default() }, cx);
+                    this.run_check(kind, goal, Expect { unit: Some(unit), ..Default::default() }, cx);
                 }
                 Err(e) => this.message = Some((true, e.to_string())),
             },

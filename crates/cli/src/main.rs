@@ -92,8 +92,8 @@ fn main() {
                 };
                 let write = flag("--write");
                 if goal != Goal::RestoreBackup {
-                    if let Some(p) = flow::ensure_backup(&ctx, k)? {
-                        eprintln!("\nBacked up this device first: {}", p.display());
+                    if let Some(saved) = flow::ensure_backup(&ctx, k)? {
+                        eprintln!("\n{}", saved.note());
                     }
                 }
                 let mut r = flow::change(&ctx, k, goal, write, None);
