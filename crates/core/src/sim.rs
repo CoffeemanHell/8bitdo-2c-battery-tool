@@ -25,6 +25,8 @@ pub struct SimDev {
     pub paired: bool,
     pub corrupt_write: bool,
     pub stage_on_boot: bool,
+    /// Another unit takes this one's place when it restarts into update mode.
+    pub swap_on_boot: Option<Vec<u8>>,
     /// (address, length) of every write command, in order.
     pub writes: Vec<(u32, usize)>,
 }
@@ -79,6 +81,9 @@ impl Channel for SimChannel {
                 } else {
                     if r[2] == 0 && r[3] == 0x51 {
                         dev.mode = SMode::Boot;
+                        if let Some(other) = dev.swap_on_boot.take() {
+                            dev.flash = other;
+                        }
                         if dev.stage_on_boot {
                             let rec = if dev.kind == Kind::Controller { c::UPDATE_RECORD } else { d::RECORD } as usize;
                             let magic: [u8; 4] = if dev.kind == Kind::Controller { [1, 2, 3, 4] } else { 0xAEB14D6Cu32.to_le_bytes() };
@@ -171,7 +176,16 @@ fn controller_dev(f: &Fix, bank_a: &[u8], version: u8) -> SimDev {
     flash[rec + 0x0C] = version;
     flash[0x7A000..0x7B000].fill(0xFF);
     flash[0x20000..0x21000].fill(0xFF); // the controller's flash above 0x20000 reads blank; the dongle's aliases
-    SimDev { kind: Kind::Controller, flash, mode: SMode::App, paired: false, corrupt_write: false, stage_on_boot: false, writes: vec![] }
+    SimDev {
+        kind: Kind::Controller,
+        flash,
+        mode: SMode::App,
+        paired: false,
+        corrupt_write: false,
+        stage_on_boot: false,
+        swap_on_boot: None,
+        writes: vec![],
+    }
 }
 
 fn dongle_dev(bank_a: &[u8]) -> SimDev {
@@ -179,7 +193,16 @@ fn dongle_dev(bank_a: &[u8]) -> SimDev {
     flash[d::BASE as usize..d::END as usize].copy_from_slice(bank_a);
     let rec = d::RECORD as usize;
     flash[rec..rec + 0x24].fill(0);
-    SimDev { kind: Kind::Dongle, flash, mode: SMode::App, paired: false, corrupt_write: false, stage_on_boot: false, writes: vec![] }
+    SimDev {
+        kind: Kind::Dongle,
+        flash,
+        mode: SMode::App,
+        paired: false,
+        corrupt_write: false,
+        stage_on_boot: false,
+        swap_on_boot: None,
+        writes: vec![],
+    }
 }
 
 fn padded(stock: &[u8], size: usize) -> Vec<u8> {
@@ -429,4 +452,47 @@ fn builtin_patches_are_wired() {
     assert_eq!(p.controller.size, c::APP_SIZE);
     assert_eq!(p.dongle.size, d::SIZE);
     let _: &Patch = &patch::controller();
+}
+
+#[test]
+fn a_confirmed_write_only_reaches_the_unit_that_was_checked() {
+    let e = env("c-unit-bind", |f| vec![controller_dev(f, &f.c_stock, 109)]);
+    e.store.save("controller", &e.flash(0)).unwrap();
+    let checked = flow::change(&e.ctx(true), Kind::Controller, Goal::Install, false, None).unwrap();
+    assert!(checked.pending);
+    // Another controller (own address, own valid backup) is connected by the time the write is confirmed.
+    e.with(0, |d| d.flash[c::MAC_SECTOR as usize + 8] ^= 1);
+    e.store.save("controller", &e.flash(0)).unwrap();
+    let before = e.flash(0);
+    let err = flow::change_for(&e.ctx(true), Kind::Controller, Goal::Install, true, None, Some(checked.unit)).unwrap_err();
+    assert!(msg(err).contains("isn't the one that was checked"));
+    assert_eq!(e.flash(0), before);
+    assert_eq!(e.mode(0), SMode::App);
+    // The unit that was checked is accepted.
+    let again = flow::change(&e.ctx(true), Kind::Controller, Goal::Install, false, None).unwrap();
+    assert!(flow::change_for(&e.ctx(true), Kind::Controller, Goal::Install, true, None, Some(again.unit)).unwrap().wrote);
+}
+
+#[test]
+fn another_unit_in_update_mode_is_left_alone_and_not_restarted() {
+    let e = env("c-swap", |f| vec![controller_dev(f, &f.c_stock, 109)]);
+    e.store.save("controller", &e.flash(0)).unwrap();
+    let mut other = e.flash(0);
+    other[c::MAC_SECTOR as usize + 8] ^= 1; // another controller, same stock firmware
+    let backup_of_other = other.clone();
+    e.store.save("controller", &backup_of_other).unwrap();
+    e.with(0, |d| d.swap_on_boot = Some(other.clone()));
+    let err = msg(flow::change(&e.ctx(true), Kind::Controller, Goal::Install, true, None).unwrap_err());
+    assert!(err.contains("isn't the controller that was checked"), "{err}");
+    assert_eq!(e.flash(0), other, "nothing erased or written");
+    assert_eq!(e.mode(0), SMode::Boot, "the other unit's bootloader is not restarted");
+}
+
+#[test]
+fn backups_are_never_overwritten() {
+    let e = env("store", |_| vec![]);
+    let a = e.store.save("controller", b"one").unwrap();
+    let b = e.store.save("controller", b"two").unwrap();
+    assert_ne!(a, b);
+    assert_eq!(std::fs::read(a).unwrap(), b"one");
 }

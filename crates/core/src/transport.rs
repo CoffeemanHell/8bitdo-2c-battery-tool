@@ -86,6 +86,8 @@ impl Backend for HidBackend {
             .collect())
     }
 
+    // On Windows `Handle` has only the Hid variant, so the else branch is unreachable there.
+    #[allow(irrefutable_let_patterns)]
     fn open(&self, dev: &DeviceInfo, report_id: u8) -> Result<Box<dyn Channel>> {
         let Handle::Hid(path) = &dev.handle else { bail!("Not a HID device") };
         let api = hidapi::HidApi::new().map_err(|e| crate::error::Error::msg(e.to_string()))?;
@@ -200,9 +202,12 @@ impl Backend for SystemBackend {
     fn list(&self) -> Result<Vec<DeviceInfo>> {
         #[allow(unused_mut)]
         let mut out = HidBackend.list()?;
+        // hidraw may show only some of the wired controllers' vendor interfaces: add what libusb sees beyond that count, so the
+        // number of devices is right and a write with two connected is refused.
         #[cfg(target_os = "linux")]
-        if !out.iter().any(|d| (d.vendor, d.product, d.usage_page) == (usb::VID, usb::PID, 0xFF7A)) {
-            out.extend(usb::list());
+        {
+            let seen = out.iter().filter(|d| (d.vendor, d.product, d.usage_page) == (usb::VID, usb::PID, 0xFF7A)).count();
+            out.extend(usb::list().into_iter().skip(seen));
         }
         Ok(out)
     }

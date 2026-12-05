@@ -127,8 +127,8 @@ pub mod boot {
     }
 
     /// A reply is this request's only if it echoes the command and the address, so a late reply can't pass for another's.
-    fn call(ch: &mut dyn Channel, r: &Report, timeout: Duration, tries: usize) -> Option<Vec<u8>> {
-        let answers = |a: &[u8]| a.len() >= 18 && a[0] == 0 && a[1] == 5 && a[2] == 0 && a[4] == r[1] && a[14..18] == r[13..17];
+    fn call(ch: &mut dyn Channel, r: &Report, timeout: Duration, tries: usize, need: usize) -> Option<Vec<u8>> {
+        let answers = |a: &[u8]| a.len() >= need && a[0] == 0 && a[1] == 5 && a[2] == 0 && a[4] == r[1] && a[14..18] == r[13..17];
         for _ in 0..tries {
             if let Some(a) = ch.xfer(r, timeout, &answers) {
                 if answers(&a) {
@@ -144,7 +144,7 @@ pub mod boot {
         while out.len() < n {
             let k = CHUNK.min(n - out.len());
             let a = addr + out.len() as u32;
-            match call(ch, &request(5, a, k as u32, &[], Some(k)), Duration::from_secs(1), 3) {
+            match call(ch, &request(5, a, k as u32, &[], Some(k)), Duration::from_secs(1), 3, 18 + k) {
                 Some(r) => out.extend_from_slice(&r[18..18 + k]),
                 None => bail!("The device gave no valid reply while reading {a:#x}"),
             }
@@ -159,7 +159,7 @@ pub mod boot {
 
     pub fn erase(ch: &mut dyn Channel, addr: u32, n: u32) -> Result<()> {
         let t = Duration::from_secs_f64((0.3 * n as f64 / 4096.0).max(10.0)); // up to 0.3 s a sector
-        match call(ch, &request(4, addr, n, &[], None), t, 1) {
+        match call(ch, &request(4, addr, n, &[], None), t, 1, 18) {
             Some(_) => Ok(()),
             None => bail!("Erasing {addr:#x}-{:#x} failed", addr + n),
         }
@@ -167,7 +167,7 @@ pub mod boot {
 
     pub fn write_chunk(ch: &mut dyn Channel, addr: u32, param: u32, data: &[u8]) -> Result<()> {
         assert!(data.len() <= CHUNK);
-        match call(ch, &request(3, addr, param, data, None), Duration::from_secs(1), 3) {
+        match call(ch, &request(3, addr, param, data, None), Duration::from_secs(1), 3, 18) {
             Some(_) => Ok(()),
             None => bail!("The device rejected the write at {addr:#x}"),
         }
@@ -175,7 +175,7 @@ pub mod boot {
 
     /// The bootloader's own identity, a constant in its code, so damaged firmware can't change it.
     pub fn identify(ch: &mut dyn Channel) -> Option<u16> {
-        let a = call(ch, &request(8, 0, 4, &[], Some(4)), Duration::from_secs(1), 1)?;
+        let a = call(ch, &request(8, 0, 4, &[], Some(4)), Duration::from_secs(1), 1, 20)?;
         (a.len() >= 20 && a[6..8] == [2, 0]).then(|| u16::from_le_bytes([a[18], a[19]]))
     }
 
@@ -208,5 +208,27 @@ pub mod boot {
     /// Restart into the firmware. The device may drop before answering.
     pub fn restart(ch: &mut dyn Channel) {
         ch.xfer(&request(7, 0, 0, &[], None), Duration::from_millis(500), &|_| true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Answers every request with a reply that is too short to hold the data it claims.
+    struct Short;
+    impl Channel for Short {
+        fn xfer(&mut self, r: &Report, _: Duration, accept: &dyn Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
+            let mut a = vec![0u8; 20];
+            a[1] = 5;
+            a[4] = r[1];
+            a[14..18].copy_from_slice(&r[13..17]);
+            accept(&a).then_some(a)
+        }
+    }
+
+    #[test]
+    fn a_short_bootloader_reply_is_an_error_not_a_panic() {
+        assert!(boot::read(&mut Short, 0x6000, 46, None, "").is_err());
     }
 }

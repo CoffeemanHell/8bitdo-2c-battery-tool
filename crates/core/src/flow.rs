@@ -74,6 +74,9 @@ pub struct Report {
     pub wrote: bool,
     /// A check found something to write: the same call with `write` set would change the device.
     pub pending: bool,
+    /// SHA-256 of what identifies the unit that was checked (bootloader and address/calibration). Pass it back as
+    /// `expect_unit` so a confirmed write can only reach that very unit.
+    pub unit: [u8; 32],
     pub message: String,
 }
 
@@ -367,7 +370,11 @@ pub fn scan(ctx: &Ctx) -> Result<Vec<Status>> {
 pub fn backup(ctx: &Ctx, k: Kind) -> Result<std::path::PathBuf> {
     let (f, _) = target_device(ctx, k)?;
     let mut dev = Dev::open(ctx, &f)?;
-    identify(&f, &mut dev)?;
+    // The device was checked in target_device; this is the handle the reads go through, so check it again.
+    let id = identify(&f, &mut dev)?;
+    if id.paired || id.kind != k {
+        bail!("The connected device changed, so nothing was read. Try again.");
+    }
     let n = flash_size(k);
     let a = dev.read(ctx, 0, n, "backup pass 1")?;
     let b = dev.read(ctx, 0, n, "backup pass 2")?;
@@ -382,6 +389,7 @@ pub fn backup(ctx: &Ctx, k: Kind) -> Result<std::path::PathBuf> {
 struct Plan {
     target: Vec<u8>,
     cur: Vec<u8>,
+    unit: Vec<u8>,
     summary: String,
 }
 
@@ -443,12 +451,17 @@ fn plan(ctx: &Ctx, dev: &mut Dev, k: Kind, goal: Goal, given_stock: Option<&[u8]
         name(k),
         describe(state)
     );
-    Ok(Plan { target, cur: snap.bank, summary })
+    Ok(Plan { target, cur: snap.bank, unit: snap.unit, summary })
 }
 
 /// Install the battery firmware, or restore. Without `write` it only checks and says what it would do.
 /// `stock` is the original controller firmware if the caller downloaded it (see `fetch`).
 pub fn change(ctx: &Ctx, k: Kind, goal: Goal, write: bool, stock: Option<&[u8]>) -> Result<Report> {
+    change_for(ctx, k, goal, write, stock, None)
+}
+
+/// `change`, but with `expect_unit` (from an earlier `Report::unit`) the connected device must be that very unit.
+pub fn change_for(ctx: &Ctx, k: Kind, goal: Goal, write: bool, stock: Option<&[u8]>, expect_unit: Option<[u8; 32]>) -> Result<Report> {
     if write && !ctx.accepted {
         bail!("Accept the disclaimer first. Nothing was written.");
     }
@@ -457,15 +470,20 @@ pub fn change(ctx: &Ctx, k: Kind, goal: Goal, write: bool, stock: Option<&[u8]>)
         let mut dev = Dev::open(ctx, &f)?;
         plan(ctx, &mut dev, k, goal, stock)?
     };
+    let unit = sha256(&first.unit);
+    if expect_unit.is_some_and(|e| e != unit) {
+        bail!("The connected {} isn't the one that was checked, so nothing was written. Check again.", name(k));
+    }
     if first.target == first.cur {
         return Ok(Report {
             wrote: false,
             pending: false,
+            unit,
             message: format!("The {} already has this firmware, so nothing was written.", name(k)),
         });
     }
     if !write {
-        return Ok(Report { wrote: false, pending: true, message: format!("Checked. {} Nothing was written yet.", first.summary) });
+        return Ok(Report { wrote: false, pending: true, unit, message: format!("Checked. {} Nothing was written yet.", first.summary) });
     }
 
     // Update mode. If the device was running, it is restarted into its bootloader and the checks run again there.
@@ -482,12 +500,17 @@ pub fn change(ctx: &Ctx, k: Kind, goal: Goal, write: bool, stock: Option<&[u8]>)
         f
     };
     let mut bdev = Dev::open(ctx, &boot_found)?;
-    let mut erasing = false;
+    let (mut erasing, mut foreign) = (false, false);
     let result = (|| -> Result<()> {
         if boot::kind(&mut *bdev.ch)? != Some(k) {
             bail!("The device in update mode isn't the {}, so nothing was written.", name(k));
         }
         let second = plan(ctx, &mut bdev, k, goal, stock)?;
+        // Another unit could have taken the place of the checked one while the device restarted.
+        if second.unit != first.unit {
+            foreign = true;
+            bail!("The device in update mode isn't the {} that was checked, so nothing was written and it was left as it is.", name(k));
+        }
         if second.target != first.target {
             bail!("The {} changed between the checks, so nothing was written. Try again.", name(k));
         }
@@ -496,14 +519,15 @@ pub fn change(ctx: &Ctx, k: Kind, goal: Goal, write: bool, stock: Option<&[u8]>)
     })();
     // A device that entered update mode and was not touched is started again; one that failed after the erase stays
     // in update mode, where Restore works.
-    if result.is_ok() || (entered && !erasing) {
+    if result.is_ok() || (entered && !erasing && !foreign) {
         boot::restart(&mut *bdev.ch);
     }
     drop(bdev);
     result?;
-    let back = wait_for(ctx, 15, &|all| all.iter().find(|f| f.mode != Mode::Boot).cloned())?.is_some();
+    // The write is done and verified: a failure to look for the restart must not hide that.
+    let back = wait_for(ctx, 15, &|all| all.iter().find(|f| f.mode != Mode::Boot).cloned()).map(|f| f.is_some()).unwrap_or(false);
     let done = if back { "It restarted on its own." } else { "Unplug it and plug it back in." };
-    Ok(Report { wrote: true, pending: false, message: format!("{} Done and read back identically. {done}", first.summary) })
+    Ok(Report { wrote: true, pending: false, unit, message: format!("{} Done and read back identically. {done}", first.summary) })
 }
 
 fn is_blank(b: &[u8]) -> bool {

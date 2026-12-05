@@ -38,12 +38,16 @@ struct Pending {
     kind: Kind,
     goal: Goal,
     summary: String,
+    /// The unit that was checked: the write only goes to it.
+    unit: [u8; 32],
 }
 
 struct Tool {
     accepted: bool,
     devices: Vec<Status>,
     busy: Option<&'static str>,
+    /// A firmware write is running: the window must not close until it is done.
+    writing: bool,
     progress: Progress,
     /// (is an error, text)
     message: Option<(bool, String)>,
@@ -82,6 +86,7 @@ impl Tool {
             accepted: false,
             devices: vec![],
             busy: None,
+            writing: false,
             progress: Arc::default(),
             message: None,
             pending: None,
@@ -162,7 +167,7 @@ impl Tool {
             cx,
             move |ctx| flow::change(ctx, kind, goal, false, stock.as_deref().map(|v| v.as_slice())),
             move |this, r, _| match r {
-                Ok(r) if r.pending => this.pending = Some(Pending { kind, goal, summary: r.message }),
+                Ok(r) if r.pending => this.pending = Some(Pending { kind, goal, summary: r.message, unit: r.unit }),
                 Ok(r) => this.message = Some((false, r.message)),
                 Err(Error::NeedStock) => this.download = Some((kind, goal)),
                 Err(e) => this.message = Some((true, e.to_string())),
@@ -172,12 +177,14 @@ impl Tool {
 
     fn write(&mut self, p: Pending, cx: &mut Context<Self>) {
         self.pending = None;
+        self.writing = true;
         let stock = self.stock.clone();
         self.start(
             "Writing. Don't unplug anything…",
             cx,
-            move |ctx| flow::change(ctx, p.kind, p.goal, true, stock.as_deref().map(|v| v.as_slice())),
+            move |ctx| flow::change_for(ctx, p.kind, p.goal, true, stock.as_deref().map(|v| v.as_slice()), Some(p.unit)),
             |this, r, cx| {
+                this.writing = false;
                 this.message = Some(match r {
                     Ok(r) => (false, r.message),
                     Err(e) => (true, e.to_string()),
@@ -504,7 +511,13 @@ fn main() {
                 titlebar: Some(TitlebarOptions { title: Some("8BitDo Ultimate 2C battery tool".into()), ..Default::default() }),
                 ..Default::default()
             },
-            |_, cx| cx.new(Tool::new),
+            |window, cx| {
+                let tool = cx.new(Tool::new);
+                // Closing mid-write would stop the program with the flash half written: refuse until it is done.
+                let view = tool.clone();
+                window.on_window_should_close(cx, move |_, cx| !view.read(cx).writing);
+                tool
+            },
         )
         .unwrap();
         cx.activate(true);

@@ -32,8 +32,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           d=bd2c-${{ github.ref_name }}-linux-x86_64
-          mkdir $d
-          cp target/release/bd2c target/release/bd2c-cli README.md LICENSE NOTICE.md packaging/70-8bitdo-2c.rules $d/
+          mkdir -p $d/packaging
+          cp target/release/bd2c target/release/bd2c-cli README.md LICENSE NOTICE.md $d/
+          cp packaging/70-8bitdo-2c.rules $d/packaging/
           tar czf $d.tar.gz $d
       - name: Package (Windows)
         if: runner.os == 'Windows'

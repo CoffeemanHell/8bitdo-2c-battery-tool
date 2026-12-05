@@ -30,6 +30,10 @@ pub fn controller_stock() -> Result<Vec<u8>> {
     let Some(path) = entry.and_then(|e| e["filePathName"].as_str()) else {
         bail!("8BitDo's server doesn't list firmware 1.09 for the Ultimate 2C.");
     };
+    // The server names the file: only a plain path on that same server is followed (not `@host/...` or `//host/...`).
+    if !plain_path(path) {
+        bail!("8BitDo's server returned an unexpected download path, so nothing was downloaded.");
+    }
     let mut dat = vec![];
     agent
         .get(&format!("{BASE}{path}"))
@@ -43,4 +47,22 @@ pub fn controller_stock() -> Result<Vec<u8>> {
         bail!("The downloaded file's checksum is not firmware 1.09's, so it was not used.");
     }
     Ok(dat[0x1C..].to_vec())
+}
+
+/// A path on the same server: not `@host/...`, `//host/...` or anything with a backslash or space.
+fn plain_path(p: &str) -> bool {
+    p.starts_with('/') && !p.starts_with("//") && !p.contains(['@', '\\', ' '])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_path;
+
+    #[test]
+    fn only_plain_paths_are_followed() {
+        assert!(plain_path("/firmware/a/b.dat"));
+        for bad in ["@evil.example/x", "//evil.example/x", "http://evil.example/x", "/a b", "/a\\b", ""] {
+            assert!(!plain_path(bad), "{bad}");
+        }
+    }
 }
