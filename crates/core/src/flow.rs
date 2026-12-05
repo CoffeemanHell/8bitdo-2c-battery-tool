@@ -418,7 +418,7 @@ impl Saved {
 }
 
 /// The backup a write needs, taken when the unit has none, or when it runs firmware this app doesn't recognise (an
-/// older backup doesn't hold that image). A unit with a backup and recognised firmware gets no extra copy.
+/// older backup doesn't hold that image, and an identical one isn't saved twice). A unit with a backup and recognised firmware gets no extra copy.
 /// `None`: nothing was taken, either because one exists, an update is staged, or there isn't exactly one device of
 /// this kind (the checks that follow say why).
 pub fn ensure_backup(ctx: &Ctx, k: Kind) -> Result<Option<Saved>> {
@@ -428,7 +428,18 @@ pub fn ensure_backup(ctx: &Ctx, k: Kind) -> Result<Option<Saved>> {
     if s.kind != Some(k) || s.staged_update || (s.backups > 0 && s.state != Some(FwState::Unknown)) {
         return Ok(None);
     }
-    let path = backup(ctx, k)?;
+    let path = if s.backups > 0 {
+        // Unrecognised firmware with an older backup: save the image only if no backup holds it already.
+        let img = read_flash(ctx, k)?;
+        if ctx.store.list(prefix(k), flash_size(k)).iter().any(|b| b.data == img) {
+            return Ok(None);
+        }
+        let p = ctx.store.save(prefix(k), &img)?;
+        ctx.store.log(&format!("backup {} ok: {}", name(k), p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+        p
+    } else {
+        backup(ctx, k)?
+    };
     // Classified from the image that was saved, not from the earlier scan (the unit could have been swapped).
     let (base, size) = bank(k);
     let unrecognised = std::fs::read(&path)
@@ -437,7 +448,7 @@ pub fn ensure_backup(ctx: &Ctx, k: Kind) -> Result<Option<Saved>> {
     Ok(Some(Saved { path, unrecognised }))
 }
 
-fn backup_inner(ctx: &Ctx, k: Kind) -> Result<std::path::PathBuf> {
+fn read_flash(ctx: &Ctx, k: Kind) -> Result<Vec<u8>> {
     let (_, mut dev) = target_device(ctx, k)?;
     let n = flash_size(k);
     let a = dev.read(ctx, 0, n, "backup pass 1")?;
@@ -445,7 +456,11 @@ fn backup_inner(ctx: &Ctx, k: Kind) -> Result<std::path::PathBuf> {
     if a != b {
         bail!("The two reads of the {}'s memory differ, so nothing was saved. Try again with another cable or USB port.", name(k));
     }
-    ctx.store.save(prefix(k), &a)
+    Ok(a)
+}
+
+fn backup_inner(ctx: &Ctx, k: Kind) -> Result<std::path::PathBuf> {
+    ctx.store.save(prefix(k), &read_flash(ctx, k)?)
 }
 
 // ---------------------------------------------------------------- change (install / restore)

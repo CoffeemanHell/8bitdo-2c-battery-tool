@@ -316,6 +316,7 @@ fn ensure_backup_saves_unrecognised_firmware_despite_older_backup() {
     e.with(0, |d| d.flash[0x8000] ^= 1); // the bank no longer matches any known image
     let saved = flow::ensure_backup(&e.ctx(false), Kind::Controller).unwrap().expect("current image isn't in any backup");
     assert!(saved.unrecognised);
+    assert!(flow::ensure_backup(&e.ctx(false), Kind::Controller).unwrap().is_none(), "same image is already saved");
 }
 
 #[test]
