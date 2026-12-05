@@ -37,6 +37,8 @@ it, or through libusb (claiming only interface 2, never detaching xpad from inte
 
 - **Why byte patches with hashes:** the repository must not carry 8BitDo's code, and the app must still produce an
   image that is verifiably the one tested on hardware (the result hash).
+- **Why a portable data folder:** the app writes only `bd2c-data/` next to its executable (backups, `SHA256SUMS`,
+  `operations.log`), so using it leaves no trace elsewhere and removing it is deleting one folder.
 - **Why only bank A:** it is all the changes need, and everything else on the flash is either 8BitDo's recovery path or
   per-unit data (pairings, address, calibration).
 - **Why the core is a separate crate behind a `Backend` trait:** the safeguards are tested against a simulated device

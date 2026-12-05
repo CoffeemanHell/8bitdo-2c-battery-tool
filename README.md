@@ -42,8 +42,11 @@ from there. This repository contains **no 8BitDo code**: the patches hold only o
 replace. The original controller firmware comes from your own backup, or is downloaded from 8BitDo's update server
 **only when you click Download** and only accepted if its SHA-256 matches.
 
-Backups are kept in `~/.local/share/bd2c/backups` (Linux) or `%APPDATA%\bd2c\backups` (Windows). They contain your
-controller's pairings and addresses: keep them private.
+The app is portable and leaves nothing behind on the system: backups and a log of every operation
+(`operations.log`) are kept in a `bd2c-data/` folder **next to the program itself**, and nothing is written anywhere
+else (no config, no home-directory files). Put the program in a folder you can write to; to remove everything, delete
+that folder. The backups contain your controller's pairings and addresses: keep them private. (The GPU driver may keep
+its own shader cache, which the app does not control.)
 
 ## Using it
 

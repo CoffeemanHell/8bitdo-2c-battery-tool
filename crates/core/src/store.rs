@@ -19,8 +19,21 @@ impl Store {
         Store { dir }
     }
 
+    /// `bd2c-data/backups` next to the program's own executable: the app keeps everything it makes there and writes
+    /// nothing anywhere else on the system. (If the executable's folder can't be found, the current directory is used.)
     pub fn default_location() -> Store {
-        Store::new(dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("bd2c").join("backups"))
+        let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(|| PathBuf::from("."));
+        Store::new(exe_dir.join("bd2c-data").join("backups"))
+    }
+
+    /// Appends one line to `operations.log` in the store: what was done and what came of it. Best effort, never an error:
+    /// the log is a record, not a safeguard.
+    pub fn log(&self, line: &str) {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = std::fs::create_dir_all(&self.dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join("operations.log")) {
+            let _ = writeln!(f, "t={secs} {}", line.replace('\n', " "));
+        }
     }
 
     pub fn dir(&self) -> &std::path::Path {

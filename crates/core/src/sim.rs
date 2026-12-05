@@ -606,3 +606,13 @@ fn a_relative_store_path_saves() {
     assert!(saved.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn operations_are_logged_next_to_the_backups() {
+    let e = env("log", |f| vec![dongle_dev(&f.d_stock)]);
+    flow::backup(&e.ctx(true), Kind::Dongle).unwrap();
+    let _ = flow::change(&e.ctx(true), Kind::Controller, Goal::Install, false, None); // refused: wrong kind
+    let log = std::fs::read_to_string(e.store.dir().join("operations.log")).unwrap();
+    assert!(log.contains("backup dongle ok: dongle-") && log.contains("check controller Install refused or failed"), "{log}");
+    assert_eq!(log.lines().count(), 2);
+}

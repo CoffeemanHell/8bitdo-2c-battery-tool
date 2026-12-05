@@ -384,6 +384,19 @@ pub fn scan(ctx: &Ctx) -> Result<Vec<Status>> {
 
 /// The whole flash, read twice and compared, kept in the store. Read-only: the device is left as it is.
 pub fn backup(ctx: &Ctx, k: Kind) -> Result<std::path::PathBuf> {
+    let r = backup_inner(ctx, k);
+    match &r {
+        Ok(p) => ctx.store.log(&format!(
+            "backup {} ok: {}",
+            name(k),
+            p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        )),
+        Err(e) => ctx.store.log(&format!("backup {} failed: {e}", name(k))),
+    }
+    r
+}
+
+fn backup_inner(ctx: &Ctx, k: Kind) -> Result<std::path::PathBuf> {
     let (_, mut dev) = target_device(ctx, k)?;
     let n = flash_size(k);
     let a = dev.read(ctx, 0, n, "backup pass 1")?;
@@ -473,6 +486,16 @@ pub fn change(ctx: &Ctx, k: Kind, goal: Goal, write: bool, stock: Option<&[u8]>)
 /// `change`, but the connected unit and the image to write must be the ones the caller already showed (`expect`, from an
 /// earlier `Report`): anything else is refused before the device is touched.
 pub fn change_for(ctx: &Ctx, k: Kind, goal: Goal, write: bool, stock: Option<&[u8]>, expect: &Expect) -> Result<Report> {
+    let r = change_inner(ctx, k, goal, write, stock, expect);
+    let what = format!("{} {} {goal:?}", if write { "write" } else { "check" }, name(k));
+    match &r {
+        Ok(rep) => ctx.store.log(&format!("{what} ok: {}", rep.message)),
+        Err(e) => ctx.store.log(&format!("{what} refused or failed: {e}")),
+    }
+    r
+}
+
+fn change_inner(ctx: &Ctx, k: Kind, goal: Goal, write: bool, stock: Option<&[u8]>, expect: &Expect) -> Result<Report> {
     if write && !ctx.accepted {
         bail!("Accept the disclaimer first. Nothing was written.");
     }

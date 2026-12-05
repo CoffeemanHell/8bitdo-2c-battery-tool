@@ -48,6 +48,8 @@ struct Tool {
     busy: Option<&'static str>,
     /// A firmware write is running: the window must not close until it is done.
     writing: bool,
+    /// Where backups and the operations log are kept: next to the program.
+    data_dir: String,
     progress: Progress,
     /// (is an error, text)
     message: Option<(bool, String)>,
@@ -87,6 +89,7 @@ impl Tool {
             devices: vec![],
             busy: None,
             writing: false,
+            data_dir: Store::default_location().dir().display().to_string(),
             progress: Arc::default(),
             message: None,
             pending: None,
@@ -372,6 +375,7 @@ impl Render for Tool {
                         panel("Before you start").child(
                             body()
                                 .child(div().text_xs().text_color(rgb(MUTED)).child(DISCLAIMER))
+                                .child(div().text_xs().text_color(rgb(MUTED)).child(format!("Backups and a log of every operation are kept next to this program, in {} (private: they hold your pairings). Nothing is written anywhere else.", self.data_dir)))
                                 .child(
                                     div()
                                         .id("accept")
