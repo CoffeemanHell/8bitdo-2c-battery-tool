@@ -51,7 +51,7 @@ its own shader cache, which the app does not control.)
 ## Download
 
 Builds are on the [Releases page](../../releases): every push to `main` refreshes the **Latest build** pre-release, and a tag
-like `v0.1.0` publishes a normal release. Each release has `SHA256SUMS` for the archives (Linux `.tar.gz`, Windows
+like `v0.1.0` publishes a normal release. Each release has a `SHA256SUMS` file (`SHA256SUMS-r…` on the rolling build) for the archives (Linux `.tar.gz`, Windows
 `.zip`). Pre-releases are untagged work in progress: back up first and read the safeguards above.
 
 ## Using it
