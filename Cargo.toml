@@ -12,5 +12,10 @@ license = "GPL-3.0-or-later"
 [patch.crates-io]
 xattr = { path = "vendor/xattr" }
 
+# Small binaries: nothing here is speed-critical, and no code catches panics, so abort is safe.
 [profile.release]
 strip = true
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"

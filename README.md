@@ -51,8 +51,8 @@ its own shader cache, which the app does not control.)
 ## Download
 
 Builds are on the [Releases page](../../releases): every push to `main` refreshes the **Latest build** pre-release, and a tag
-like `v0.1.0` publishes a normal release. Each release has a `SHA256SUMS` file (`SHA256SUMS-r…` on the rolling build) for the archives (Linux `.tar.gz`, Windows
-`.zip`). Pre-releases are untagged work in progress: back up first and read the safeguards above.
+like `v0.1.0` publishes a normal release. Files are named `bd2c-<version or commit>-<os>-x64`: Linux `.tar.zst` (`tar --zstd -xf <file>`), Windows `.zip`. Each release
+has a checksum file for them (`SHA256SUMS`, or `SHA256SUMS-<commit>` on the rolling build). Pre-releases are untagged work in progress: back up first and read the safeguards above.
 
 ## Using it
 
