@@ -308,6 +308,7 @@ impl Render for Tool {
                 "No controller or dongle found. Connect the controller by USB cable, or the dongle on its own with the controller turned off.",
             )]
         } else {
+            let several = self.devices.len() > 1;
             self.devices
                 .iter()
                 .map(|s| {
@@ -325,14 +326,30 @@ impl Render for Tool {
                     };
                     let version = s.version.map(|v| format!(", firmware {:.2}", f64::from(v) / 100.0)).unwrap_or_default();
                     let staged = if s.staged_update { " A firmware update is staged." } else { "" };
-                    div().flex().items_start().gap_2().child(div().pt_1p5().child(dot(color))).child(
+                    let info = div().flex().items_start().gap_2().child(div().pt_1p5().child(dot(color))).child(
                         div().flex().flex_col().child(div().text_sm().child(format!("{} ({mode})", kind_name(s.kind)))).child(
                             div().text_xs().text_color(rgb(MUTED)).child(match s.state {
                                 None => s.note.clone(),
                                 st => format!("{}{version}. Backups of this unit: {}.{staged}", state_name(st), s.backups),
                             }),
                         ),
-                    )
+                    );
+                    div().flex().items_center().justify_between().gap_3().child(info).when(several, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(rgba(BAD << 8 | 0x99))
+                                .bg(rgba(BAD << 8 | 0x26))
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(BAD))
+                                .child("⚠ Two devices connected: unplug one"),
+                        )
+                    })
                 })
                 .collect()
         };
