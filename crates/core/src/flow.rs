@@ -399,8 +399,9 @@ pub fn backup(ctx: &Ctx, k: Kind) -> Result<std::path::PathBuf> {
 /// A backup taken by `ensure_backup`.
 pub struct Saved {
     pub path: std::path::PathBuf,
-    /// The firmware it holds isn't one the app recognises: the raw image is kept, but "restore latest backup" skips it
-    /// (only "restore original" gets the device back to stock).
+    /// The firmware it holds isn't one the app recognises: the raw image is kept, but "restore latest backup" skips it.
+    /// "Restore original" can still get the device back to stock, but only if an original image is available
+    /// (on the device, in another backup, or for the controller by download).
     pub unrecognised: bool,
 }
 
@@ -408,7 +409,7 @@ impl Saved {
     /// One line for the user: where it went, and what it can and cannot be used for.
     pub fn note(&self) -> String {
         let extra = if self.unrecognised {
-            " Its firmware isn't one this app recognises: the image is kept, but Restore latest backup won't restore it; Restore original firmware returns to stock."
+            " Its firmware isn't one this app recognises: the image is kept, but Restore latest backup won't restore it. Restore original firmware works only if an original image is available (in another backup, or for the controller by download)."
         } else {
             ""
         };
@@ -417,16 +418,22 @@ impl Saved {
 }
 
 /// The backup a write needs, taken only when the unit has none (a unit that already has one gets no extra copy).
-/// `None`: nothing was taken, either because one exists or because there isn't exactly one device of this kind (the
-/// checks that follow say why).
+/// `None`: nothing was taken, either because one exists, an update is staged, or there isn't exactly one device of
+/// this kind (the checks that follow say why).
 pub fn ensure_backup(ctx: &Ctx, k: Kind) -> Result<Option<Saved>> {
     let all = scan(ctx)?;
     let [s] = all.as_slice() else { return Ok(None) };
-    if s.kind != Some(k) || s.backups > 0 {
+    // A staged update is refused by the checks that follow: no image is exported for an operation that cannot go ahead.
+    if s.kind != Some(k) || s.backups > 0 || s.staged_update {
         return Ok(None);
     }
-    let unrecognised = s.state != Some(FwState::Stock) && s.state != Some(FwState::Battery);
-    backup(ctx, k).map(|path| Some(Saved { path, unrecognised }))
+    let path = backup(ctx, k)?;
+    // Classified from the image that was saved, not from the earlier scan (the unit could have been swapped).
+    let (base, size) = bank(k);
+    let unrecognised = std::fs::read(&path)
+        .map(|d| d.len() < base as usize + size || classify(patch_of(ctx, k), &d[base as usize..base as usize + size]) == FwState::Unknown)
+        .unwrap_or(true);
+    Ok(Some(Saved { path, unrecognised }))
 }
 
 fn backup_inner(ctx: &Ctx, k: Kind) -> Result<std::path::PathBuf> {
