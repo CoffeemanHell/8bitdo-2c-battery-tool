@@ -1,0 +1,6 @@
+/target
+/backups
+*.bin
+*.o
+*.elf
+__pycache__/
