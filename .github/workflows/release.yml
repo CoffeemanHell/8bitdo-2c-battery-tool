@@ -52,7 +52,7 @@ jobs:
           [ "$ATTEMPT" = 1 ] || v="$v-retry$ATTEMPT"
           d="bd2c-$v-linux-x64"
           mkdir -p "$d/packaging"
-          cp target/release/bd2c target/release/bd2c-cli README.md LICENSE NOTICE.md "$d/"
+          cp target/release/bd2c target/release/bd2c-cli README.md build.md LICENSE NOTICE.md "$d/"
           cp packaging/70-8bitdo-2c.rules "$d/packaging/"
           mkdir -p dist && tar -cf - "$d" | zstd -19 -T0 -q -o "dist/$d.tar.zst"
       - name: Package (Windows)
@@ -68,7 +68,7 @@ jobs:
           if ($env:ATTEMPT -ne '1') { $v = "$v-retry$($env:ATTEMPT)" }
           $d = "bd2c-$v-windows-x64"
           New-Item -ItemType Directory $d | Out-Null
-          Copy-Item target/release/bd2c.exe, target/release/bd2c-cli.exe, README.md, LICENSE, NOTICE.md $d
+          Copy-Item target/release/bd2c.exe, target/release/bd2c-cli.exe, README.md, build.md, LICENSE, NOTICE.md $d
           New-Item -ItemType Directory dist -Force | Out-Null
           # 7-Zip's deflate at maximum is smaller than Compress-Archive and still opens everywhere.
           7z a -tzip -mx=9 "dist/$d.zip" $d

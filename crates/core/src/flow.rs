@@ -396,7 +396,59 @@ pub fn backup(ctx: &Ctx, k: Kind) -> Result<std::path::PathBuf> {
     r
 }
 
-fn backup_inner(ctx: &Ctx, k: Kind) -> Result<std::path::PathBuf> {
+/// A backup taken by `ensure_backup`.
+pub struct Saved {
+    pub path: std::path::PathBuf,
+    /// The firmware it holds isn't one the app recognises: the raw image is kept, but "restore latest backup" skips it.
+    /// "Restore original" can still get the device back to stock, but only if an original image is available
+    /// (on the device, in a backup, or for the controller by download).
+    pub unrecognised: bool,
+}
+
+impl Saved {
+    /// One line for the user: where it went, and what it can and cannot be used for.
+    pub fn note(&self) -> String {
+        let extra = if self.unrecognised {
+            " Its firmware isn't one this app recognises: the image is kept, but Restore latest backup won't restore it. Restore original firmware works only if an original image is available (in a backup, or for the controller by download)."
+        } else {
+            ""
+        };
+        format!("Backed up this device first: {}.{extra}", self.path.display())
+    }
+}
+
+/// The backup a write needs, taken when the unit has none, or when it runs firmware this app doesn't recognise (an
+/// older backup doesn't hold that image, and an identical one isn't saved twice). A unit with a backup and recognised firmware gets no extra copy.
+/// `None`: nothing was taken, either because one exists, an update is staged, or there isn't exactly one device of
+/// this kind (the checks that follow say why).
+pub fn ensure_backup(ctx: &Ctx, k: Kind) -> Result<Option<Saved>> {
+    let all = scan(ctx)?;
+    let [s] = all.as_slice() else { return Ok(None) };
+    // A staged update is refused by the checks that follow: no image is exported for an operation that cannot go ahead.
+    if s.kind != Some(k) || s.staged_update || (s.backups > 0 && s.state != Some(FwState::Unknown)) {
+        return Ok(None);
+    }
+    let path = if s.backups > 0 {
+        // Unrecognised firmware with an older backup: save the image only if no backup holds it already.
+        let img = read_flash(ctx, k)?;
+        if ctx.store.list(prefix(k), flash_size(k)).iter().any(|b| b.data == img) {
+            return Ok(None);
+        }
+        let p = ctx.store.save(prefix(k), &img)?;
+        ctx.store.log(&format!("backup {} ok: {}", name(k), p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+        p
+    } else {
+        backup(ctx, k)?
+    };
+    // Classified from the image that was saved, not from the earlier scan (the unit could have been swapped).
+    let (base, size) = bank(k);
+    let unrecognised = std::fs::read(&path)
+        .map(|d| d.len() < base as usize + size || classify(patch_of(ctx, k), &d[base as usize..base as usize + size]) == FwState::Unknown)
+        .unwrap_or(true);
+    Ok(Some(Saved { path, unrecognised }))
+}
+
+fn read_flash(ctx: &Ctx, k: Kind) -> Result<Vec<u8>> {
     let (_, mut dev) = target_device(ctx, k)?;
     let n = flash_size(k);
     let a = dev.read(ctx, 0, n, "backup pass 1")?;
@@ -404,7 +456,11 @@ fn backup_inner(ctx: &Ctx, k: Kind) -> Result<std::path::PathBuf> {
     if a != b {
         bail!("The two reads of the {}'s memory differ, so nothing was saved. Try again with another cable or USB port.", name(k));
     }
-    ctx.store.save(prefix(k), &a)
+    Ok(a)
+}
+
+fn backup_inner(ctx: &Ctx, k: Kind) -> Result<std::path::PathBuf> {
+    ctx.store.save(prefix(k), &read_flash(ctx, k)?)
 }
 
 // ---------------------------------------------------------------- change (install / restore)
@@ -422,11 +478,14 @@ fn plan(ctx: &Ctx, dev: &mut Dev, k: Kind, goal: Goal, given_stock: Option<&[u8]
     let p = patch_of(ctx, k);
     let snap = snapshot(ctx, dev, k)?;
     let backups = unit_backups(ctx, k, &snap.unit);
-    if backups.is_empty() {
-        bail!("There's no backup of this {}. Back it up first, with it connected on its own. Nothing was written.", name(k));
-    }
     if staged(k, &snap.record) {
         bail!("A firmware update is staged on this {}, and it would replace the new firmware at the next start. Start it normally once, unplug it, plug it back in and try again. Nothing was written.", name(k));
+    }
+    if backups.is_empty() {
+        bail!(
+            "There's no backup of this {}. Check again with it connected on its own: the app takes the backup first (the CLI `backup` command does the same). Nothing was written.",
+            name(k)
+        );
     }
     let state = classify(p, &snap.bank);
     // Firmware this app doesn't know is replaced only if the controller says it is 1.09; never another version.

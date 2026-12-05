@@ -42,6 +42,9 @@ struct Pending {
     expect: Expect,
 }
 
+/// What one check returns: the backup it took (if any), the check's own result, and the devices read again after a backup.
+type Checked = (Option<flow::Saved>, Result<flow::Report, Error>, Option<Vec<flow::Status>>);
+
 struct Tool {
     accepted: bool,
     devices: Vec<Status>,
@@ -57,6 +60,8 @@ struct Tool {
     /// The original controller firmware is needed and may be downloaded.
     download: Option<(Kind, Goal, [u8; 32])>,
     stock: Option<Arc<Vec<u8>>>,
+    /// Where the automatic backup of this check went; kept through a firmware download, dropped on Refresh.
+    backup_note: Option<String>,
 }
 
 fn with_ctx<R>(accepted: bool, progress: Progress, f: impl FnOnce(&Ctx) -> R) -> R {
@@ -95,6 +100,7 @@ impl Tool {
             pending: None,
             download: None,
             stock: None,
+            backup_note: None,
         };
         t.refresh(cx);
         t
@@ -140,6 +146,7 @@ impl Tool {
             // The device set may have changed: a confirmation shown for an earlier one no longer applies.
             this.pending = None;
             this.download = None;
+            this.backup_note = None;
             match r {
                 Ok(d) => this.devices = d,
                 Err(e) => {
@@ -150,38 +157,58 @@ impl Tool {
         });
     }
 
-    fn backup(&mut self, kind: Kind, cx: &mut Context<Self>) {
-        self.start(
-            "Backing up (reads the whole flash twice)…",
-            cx,
-            move |ctx| flow::backup(ctx, kind),
-            |this, r, cx| {
-                this.message = Some(match r {
-                    Ok(p) => (false, format!("Backup saved: {}", p.display())),
-                    Err(e) => (true, e.to_string()),
-                });
-                this.refresh(cx);
-            },
-        );
+    /// The check the user asked for: a new operation, so a backup note from an earlier one no longer applies.
+    fn check(&mut self, kind: Kind, goal: Goal, expect: Expect, cx: &mut Context<Self>) {
+        self.backup_note = None;
+        self.run_check(kind, goal, expect, cx);
     }
 
-    /// The check: nothing is written. If it passes, the user sees what would change and confirms.
-    fn check(&mut self, kind: Kind, goal: Goal, expect: Expect, cx: &mut Context<Self>) {
+    /// The check: nothing is written. If it passes, the user sees what would change and confirms. Also the retry after a
+    /// firmware download, which keeps the note of the backup its first run took.
+    fn run_check(&mut self, kind: Kind, goal: Goal, expect: Expect, cx: &mut Context<Self>) {
         self.pending = None;
         self.download = None;
         let stock = self.stock.clone();
         self.start(
             "Checking…",
             cx,
-            move |ctx| flow::change_for(ctx, kind, goal, false, stock.as_deref().map(|v| v.as_slice()), &expect),
-            move |this, r, _| match r {
-                Ok(r) if r.pending => {
-                    this.pending =
-                        Some(Pending { kind, goal, summary: r.message, expect: Expect { unit: Some(r.unit), target: Some(r.target) } })
+            move |ctx| -> Result<Checked, Error> {
+                // The same-unit backup the write requires is taken here, once, when the unit has none.
+                let saved = if goal == Goal::RestoreBackup { None } else { flow::ensure_backup(ctx, kind)? };
+                // A new backup changes the unit's count: read the devices again rather than guess which row it belongs to.
+                let devices = saved.as_ref().and_then(|_| flow::scan(ctx).ok());
+                Ok((saved, flow::change_for(ctx, kind, goal, false, stock.as_deref().map(|v| v.as_slice()), &expect), devices))
+            },
+            move |this, r, _| {
+                let (saved, r, devices) = match r {
+                    Ok(x) => x,
+                    Err(e) => return this.message = Some((true, e.to_string())),
+                };
+                if let Some(d) = devices {
+                    this.devices = d;
                 }
-                Ok(r) => this.message = Some((false, r.message)),
-                Err(Error::NeedStock { unit }) => this.download = Some((kind, goal, unit)),
-                Err(e) => this.message = Some((true, e.to_string())),
+                if let Some(saved) = saved {
+                    this.backup_note = Some(saved.note());
+                }
+                // Whatever the check found, the user is told where the backup went.
+                let note = this.backup_note.clone();
+                let with_note = |text: String| match &note {
+                    Some(n) => format!("{n}\n\n{text}"),
+                    None => text,
+                };
+                match r {
+                    Ok(r) if r.pending => {
+                        this.message = note.map(|n| (false, n));
+                        this.pending =
+                            Some(Pending { kind, goal, summary: r.message, expect: Expect { unit: Some(r.unit), target: Some(r.target) } })
+                    }
+                    Ok(r) => this.message = Some((false, with_note(r.message))),
+                    Err(Error::NeedStock { unit }) => {
+                        this.message = note.map(|n| (false, n));
+                        this.download = Some((kind, goal, unit))
+                    }
+                    Err(e) => this.message = Some((true, with_note(e.to_string()))),
+                }
             },
         );
     }
@@ -215,7 +242,7 @@ impl Tool {
                 Ok(s) => {
                     this.stock = Some(Arc::new(s));
                     // The retry may only reach the unit that asked for the download.
-                    this.check(kind, goal, Expect { unit: Some(unit), ..Default::default() }, cx);
+                    this.run_check(kind, goal, Expect { unit: Some(unit), ..Default::default() }, cx);
                 }
                 Err(e) => this.message = Some((true, e.to_string())),
             },
@@ -303,12 +330,20 @@ impl Render for Tool {
         let kind = target.map(|t| t.0).unwrap_or(Kind::Controller);
         let (label, done, total) = self.progress.lock().unwrap().clone();
 
+        // One notice for the whole situation, shown to the right of the device list.
+        let warning = (self.devices.len() > 1).then(|| {
+            let names: Vec<_> = self.devices.iter().map(|s| kind_name(s.kind)).collect();
+            format!(
+                "⚠ {} devices are connected ({}). Writing needs exactly one: unplug the others, then press Refresh.",
+                names.len(),
+                names.join(" + ")
+            )
+        });
         let devices = if self.devices.is_empty() {
             vec![div().text_sm().text_color(rgb(MUTED)).child(
                 "No controller or dongle found. Connect the controller by USB cable, or the dongle on its own with the controller turned off.",
             )]
         } else {
-            let several = self.devices.len() > 1;
             self.devices
                 .iter()
                 .map(|s| {
@@ -334,22 +369,7 @@ impl Render for Tool {
                             }),
                         ),
                     );
-                    div().flex().items_center().justify_between().gap_3().child(info).when(several, |d| {
-                        d.child(
-                            div()
-                                .max_w_80()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(rgba(BAD << 8 | 0x99))
-                                .bg(rgba(BAD << 8 | 0x26))
-                                .text_xs()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(BAD))
-                                .child("⚠ Two devices connected: unplug one, then press Refresh"),
-                        )
-                    })
+                    info
                 })
                 .collect()
         };
@@ -421,7 +441,27 @@ impl Render for Tool {
                                 ),
                         ),
                     )
-                    .child(panel("Device").child(body().children(devices)))
+                    .child(panel("Device").child(body().child(
+                        div().flex().items_start().justify_between().gap_3().child(div().flex().flex_col().gap_2().children(devices)).when(
+                            warning.is_some(),
+                            |d| {
+                                d.child(
+                                    div()
+                                        .max_w_80()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(rgba(BAD << 8 | 0x99))
+                                        .bg(rgba(BAD << 8 | 0x26))
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(BAD))
+                                        .child(warning.clone().unwrap_or_default()),
+                                )
+                            },
+                        ),
+                    )))
                     .child(
                         panel("Actions").child(
                             div()
@@ -429,7 +469,6 @@ impl Render for Tool {
                                 .flex_wrap()
                                 .gap_2()
                                 .p_3()
-                                .child(button("backup", "Back up", idle && has_target, Style::Subtle, cx, move |this, cx| this.backup(kind, cx)))
                                 .child(button("install", "Install battery firmware", idle && has_target, Style::Primary, cx, move |this, cx| {
                                     this.check(kind, Goal::Install, Expect::default(), cx)
                                 }))
