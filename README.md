@@ -48,6 +48,12 @@ else (no config, no home-directory files). Put the program in a folder you can w
 that folder. The backups contain your controller's pairings and addresses: keep them private. (The GPU driver may keep
 its own shader cache, which the app does not control.)
 
+## Download
+
+Builds are on the [Releases page](../../releases): every push to `main` refreshes the **Latest build** pre-release, and a tag
+like `v0.1.0` publishes a normal release. Each release has `SHA256SUMS` for the archives (Linux `.tar.gz`, Windows
+`.zip`). Pre-releases are untagged work in progress: back up first and read the safeguards above.
+
 ## Using it
 
 1. **Controller:** connect it by USB cable. **Dongle:** plug it in alone, with the controller turned off. Only one
