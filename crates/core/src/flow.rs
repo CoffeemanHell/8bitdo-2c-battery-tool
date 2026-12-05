@@ -462,11 +462,14 @@ fn plan(ctx: &Ctx, dev: &mut Dev, k: Kind, goal: Goal, given_stock: Option<&[u8]
     let p = patch_of(ctx, k);
     let snap = snapshot(ctx, dev, k)?;
     let backups = unit_backups(ctx, k, &snap.unit);
-    if backups.is_empty() {
-        bail!("There's no backup of this {}. Back it up first, with it connected on its own. Nothing was written.", name(k));
-    }
     if staged(k, &snap.record) {
         bail!("A firmware update is staged on this {}, and it would replace the new firmware at the next start. Start it normally once, unplug it, plug it back in and try again. Nothing was written.", name(k));
+    }
+    if backups.is_empty() {
+        bail!(
+            "There's no backup of this {}. Check again with it connected on its own: the app takes the backup first. Nothing was written.",
+            name(k)
+        );
     }
     let state = classify(p, &snap.bank);
     // Firmware this app doesn't know is replaced only if the controller says it is 1.09; never another version.
