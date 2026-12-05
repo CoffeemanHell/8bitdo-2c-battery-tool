@@ -111,12 +111,17 @@ mod usb {
     const VENDOR_HID_DESCRIPTOR: [u8; 6] = [0x06, 0x7a, 0xff, 0x09, 0x01, 0xa1];
 
     /// The controllers libusb can describe, and how many 045e:028e devices it sees in all (some may not open).
-    pub fn list() -> (Vec<DeviceInfo>, usize) {
-        let Ok(ctx) = rusb::Context::new() else { return (vec![], 0) };
-        let Ok(devs) = ctx.devices() else { return (vec![], 0) };
+    /// Any failure to enumerate is an error: a controller hidraw doesn't show could be hiding behind it, so the single-device
+    /// check must not pass on a partial inventory.
+    pub fn list() -> Result<(Vec<DeviceInfo>, usize)> {
+        let inventory = |e: rusb::Error| {
+            crate::error::Error::msg(format!("Can't list the USB devices ({e}), so the connected controllers can't be counted."))
+        };
+        let ctx = rusb::Context::new().map_err(inventory)?;
+        let devs = ctx.devices().map_err(inventory)?;
         let (mut out, mut total) = (vec![], 0);
         for d in devs.iter() {
-            let Ok(desc) = d.device_descriptor() else { continue };
+            let desc = d.device_descriptor().map_err(inventory)?;
             if desc.vendor_id() != VID || desc.product_id() != PID {
                 continue;
             }
@@ -146,7 +151,7 @@ mod usb {
                 handle: Handle::Usb { bus: d.bus_number(), address: d.address() },
             });
         }
-        (out, total)
+        Ok((out, total))
     }
 
     /// `(interface number, class)` pairs of the active configuration, or None if it can't be read (then it may be a 2C).
@@ -233,7 +238,7 @@ impl Backend for SystemBackend {
         #[cfg(target_os = "linux")]
         {
             let seen = out.iter().filter(|d| (d.vendor, d.product, d.usage_page) == (usb::VID, usb::PID, 0xFF7A)).count();
-            let (listed, total) = usb::list();
+            let (listed, total) = usb::list()?;
             out.extend(extra_usb(seen, listed, total)?);
         }
         Ok(out)
