@@ -7,9 +7,6 @@ macro_rules! platforms {
 
             #[cfg(any($(target_os = $platform),*))]
             pub use self::$module::*;
-
-            #[cfg(any($(target_os = $platform),*))]
-            pub const ENOATTR: ::libc::c_int = ::libc::ENODATA;
         )*
 
         #[cfg(all(feature = "unsupported", not(any($($(target_os = $platform),*),*))))]
@@ -38,3 +35,9 @@ platforms! {
     "android"; "linux"; "macos" => linux_macos,
     "freebsd"; "netbsd" => bsd
 }
+
+// Linux reports a missing attribute as ENODATA (libc no longer exports ENOATTR there); macOS and the BSDs use ENOATTR.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub const ENOATTR: ::libc::c_int = ::libc::ENODATA;
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd"))]
+pub const ENOATTR: ::libc::c_int = ::libc::ENOATTR;
