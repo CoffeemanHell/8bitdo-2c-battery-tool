@@ -30,8 +30,10 @@ jobs:
       - run: cargo build --release --locked
       - name: Package (Linux)
         if: runner.os == 'Linux'
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          d=bd2c-${{ github.ref_name }}-linux-x86_64
+          d="bd2c-${TAG}-linux-x86_64"
           mkdir -p $d/packaging
           cp target/release/bd2c target/release/bd2c-cli README.md LICENSE NOTICE.md $d/
           cp packaging/70-8bitdo-2c.rules $d/packaging/
@@ -39,8 +41,10 @@ jobs:
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          $d = "bd2c-${{ github.ref_name }}-windows-x86_64"
+          $d = "bd2c-$($env:TAG)-windows-x86_64"
           New-Item -ItemType Directory $d | Out-Null
           Copy-Item target/release/bd2c.exe, target/release/bd2c-cli.exe, README.md, LICENSE, NOTICE.md $d
           Compress-Archive $d "$d.zip"

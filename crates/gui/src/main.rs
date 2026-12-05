@@ -3,7 +3,7 @@
 //! asks it to check first, shows what a write would do, and writes after an explicit second click.
 
 use bd2c_core::device::Mode;
-use bd2c_core::flow::{self, Ctx, FwState, Goal, Kind, Patches, Status};
+use bd2c_core::flow::{self, Ctx, Expect, FwState, Goal, Kind, Patches, Status};
 use bd2c_core::store::Store;
 use bd2c_core::transport::SystemBackend;
 use bd2c_core::{fetch, Error};
@@ -38,8 +38,8 @@ struct Pending {
     kind: Kind,
     goal: Goal,
     summary: String,
-    /// The unit that was checked: the write only goes to it.
-    unit: [u8; 32],
+    /// The unit and the image that were checked and shown: the write only puts that image on that unit.
+    expect: Expect,
 }
 
 struct Tool {
@@ -53,7 +53,7 @@ struct Tool {
     message: Option<(bool, String)>,
     pending: Option<Pending>,
     /// The original controller firmware is needed and may be downloaded.
-    download: Option<(Kind, Goal)>,
+    download: Option<(Kind, Goal, [u8; 32])>,
     stock: Option<Arc<Vec<u8>>>,
 }
 
@@ -163,18 +163,21 @@ impl Tool {
     }
 
     /// The check: nothing is written. If it passes, the user sees what would change and confirms.
-    fn check(&mut self, kind: Kind, goal: Goal, cx: &mut Context<Self>) {
+    fn check(&mut self, kind: Kind, goal: Goal, expect: Expect, cx: &mut Context<Self>) {
         self.pending = None;
         self.download = None;
         let stock = self.stock.clone();
         self.start(
             "Checking…",
             cx,
-            move |ctx| flow::change(ctx, kind, goal, false, stock.as_deref().map(|v| v.as_slice())),
+            move |ctx| flow::change_for(ctx, kind, goal, false, stock.as_deref().map(|v| v.as_slice()), &expect),
             move |this, r, _| match r {
-                Ok(r) if r.pending => this.pending = Some(Pending { kind, goal, summary: r.message, unit: r.unit }),
+                Ok(r) if r.pending => {
+                    this.pending =
+                        Some(Pending { kind, goal, summary: r.message, expect: Expect { unit: Some(r.unit), target: Some(r.target) } })
+                }
                 Ok(r) => this.message = Some((false, r.message)),
-                Err(Error::NeedStock) => this.download = Some((kind, goal)),
+                Err(Error::NeedStock { unit }) => this.download = Some((kind, goal, unit)),
                 Err(e) => this.message = Some((true, e.to_string())),
             },
         );
@@ -187,7 +190,7 @@ impl Tool {
         self.start(
             "Writing. Don't unplug anything…",
             cx,
-            move |ctx| flow::change_for(ctx, p.kind, p.goal, true, stock.as_deref().map(|v| v.as_slice()), Some(p.unit)),
+            move |ctx| flow::change_for(ctx, p.kind, p.goal, true, stock.as_deref().map(|v| v.as_slice()), &p.expect),
             |this, r, cx| {
                 this.writing = false;
                 this.message = Some(match r {
@@ -199,7 +202,7 @@ impl Tool {
         );
     }
 
-    fn download(&mut self, kind: Kind, goal: Goal, cx: &mut Context<Self>) {
+    fn download(&mut self, kind: Kind, goal: Goal, unit: [u8; 32], cx: &mut Context<Self>) {
         self.download = None;
         self.start(
             "Downloading firmware 1.09 from 8BitDo…",
@@ -208,7 +211,8 @@ impl Tool {
             move |this, r, cx| match r {
                 Ok(s) => {
                     this.stock = Some(Arc::new(s));
-                    this.check(kind, goal, cx);
+                    // The retry may only reach the unit that asked for the download.
+                    this.check(kind, goal, Expect { unit: Some(unit), ..Default::default() }, cx);
                 }
                 Err(e) => this.message = Some((true, e.to_string())),
             },
@@ -406,7 +410,7 @@ impl Render for Tool {
                                 .p_3()
                                 .child(button("backup", "Back up", idle && has_target, Style::Subtle, cx, move |this, cx| this.backup(kind, cx)))
                                 .child(button("install", "Install battery firmware", idle && has_target, Style::Primary, cx, move |this, cx| {
-                                    this.check(kind, Goal::Install, cx)
+                                    this.check(kind, Goal::Install, Expect::default(), cx)
                                 }))
                                 .child(button(
                                     "restore-backup",
@@ -414,10 +418,10 @@ impl Render for Tool {
                                     idle && has_target && backups > 0,
                                     Style::Subtle,
                                     cx,
-                                    move |this, cx| this.check(kind, Goal::RestoreBackup, cx),
+                                    move |this, cx| this.check(kind, Goal::RestoreBackup, Expect::default(), cx),
                                 ))
                                 .child(button("restore-original", "Restore original firmware", idle && has_target, Style::Subtle, cx, move |this, cx| {
-                                    this.check(kind, Goal::RestoreOriginal, cx)
+                                    this.check(kind, Goal::RestoreOriginal, Expect::default(), cx)
                                 })),
                         ),
                     )
@@ -439,7 +443,7 @@ impl Render for Tool {
                                 .when(!accepted, |d| d.child(div().text_xs().text_color(rgb(BAD)).child("Tick the box above to enable writing."))),
                         )
                     })
-                    .when_some(self.download, |d, (k, g)| {
+                    .when_some(self.download, |d, (k, g, u)| {
                         d.child(
                             callout(ACCENT)
                                 .child(div().child(
@@ -450,7 +454,7 @@ impl Render for Tool {
                                     div()
                                         .flex()
                                         .gap_2()
-                                        .child(button("download", "Download", idle, Style::Primary, cx, move |this, cx| this.download(k, g, cx)))
+                                        .child(button("download", "Download", idle, Style::Primary, cx, move |this, cx| this.download(k, g, u, cx)))
                                         .child(button("no-download", "Cancel", idle, Style::Subtle, cx, |this, cx| {
                                             this.download = None;
                                             cx.notify();

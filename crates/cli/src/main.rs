@@ -1,6 +1,6 @@
 //! Command line front end: the same checks as the GUI. Everything is a dry run unless `--write` is given.
 
-use bd2c_core::flow::{self, Ctx, Goal, Kind, Patches};
+use bd2c_core::flow::{self, Ctx, Expect, Goal, Kind, Patches};
 use bd2c_core::store::Store;
 use bd2c_core::transport::SystemBackend;
 use bd2c_core::{fetch, Error};
@@ -68,10 +68,12 @@ fn main() {
                 };
                 let write = flag("--write");
                 let mut r = flow::change(&ctx, k, goal, write, None);
-                if matches!(r, Err(Error::NeedStock)) && flag("--download") {
+                if let (Err(Error::NeedStock { unit }), true) = (&r, flag("--download")) {
+                    // The retry may only reach the unit that asked for the download.
+                    let expect = Expect { unit: Some(*unit), ..Default::default() };
                     eprintln!("Downloading 8BitDo's original firmware 1.09...");
                     let stock = fetch::controller_stock()?;
-                    r = flow::change(&ctx, k, goal, write, Some(&stock));
+                    r = flow::change_for(&ctx, k, goal, write, Some(&stock), &expect);
                 }
                 r.map(|r| r.message)
             }

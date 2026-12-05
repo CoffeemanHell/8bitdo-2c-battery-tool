@@ -1,7 +1,7 @@
 //! Find the controller or dongle in whatever mode it is in.
 
 use crate::error::Result;
-use crate::transport::{Backend, DeviceInfo};
+use crate::transport::{Backend, DeviceInfo, Handle};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -36,7 +36,9 @@ pub fn find(backend: &dyn Backend) -> Result<Vec<Found>> {
             (0x2DC8, 0x301C, 0xFFA0) => Mode::Dongle,
             _ => continue,
         };
-        if !out.iter().any(|f| f.info.handle == d.handle) {
+        // One HID device can list several interfaces; libusb entries are kept as they are, so their count is exact.
+        let duplicate_hid = matches!(d.handle, Handle::Hid(_)) && out.iter().any(|f| f.info.handle == d.handle);
+        if !duplicate_hid {
             out.push(Found { info: d, mode });
         }
     }

@@ -2,7 +2,7 @@
 //! hardware. It mirrors this crate's own idea of the wire format, so wire-level accuracy is checked on real devices.
 
 use crate::error::Error;
-use crate::flow::{self, Ctx, FwState, Goal, Kind, Patches};
+use crate::flow::{self, Ctx, Expect, FwState, Goal, Kind, Patches};
 use crate::layout::{controller as c, dongle as d};
 use crate::patch::{self, tests::make, Patch};
 use crate::proto::{crc16, Channel, Report};
@@ -364,11 +364,14 @@ fn controller_needs_stock_from_somewhere() {
     });
     e.store.save("controller", &e.flash(0)).unwrap();
     let err = flow::change(&e.ctx(true), Kind::Controller, Goal::RestoreOriginal, true, None).unwrap_err();
-    assert_eq!(err, Error::NeedStock);
+    assert!(matches!(err, Error::NeedStock { .. }), "{err:?}");
     // A wrong download is not accepted.
     let mut bad = e.f.c_stock.clone();
     bad[0] ^= 1;
-    assert_eq!(flow::change(&e.ctx(true), Kind::Controller, Goal::RestoreOriginal, true, Some(&bad)).unwrap_err(), Error::NeedStock);
+    assert!(matches!(
+        flow::change(&e.ctx(true), Kind::Controller, Goal::RestoreOriginal, true, Some(&bad)).unwrap_err(),
+        Error::NeedStock { .. }
+    ));
     let r = flow::change(&e.ctx(true), Kind::Controller, Goal::RestoreOriginal, true, Some(&e.f.c_stock)).unwrap();
     assert!(r.wrote);
     assert_eq!(&e.flash(0)[c::BASE as usize..c::APP_END as usize], &padded(&e.f.c_stock, c::APP_SIZE)[..]);
@@ -464,13 +467,32 @@ fn a_confirmed_write_only_reaches_the_unit_that_was_checked() {
     e.with(0, |d| d.flash[c::MAC_SECTOR as usize + 8] ^= 1);
     e.store.save("controller", &e.flash(0)).unwrap();
     let before = e.flash(0);
-    let err = flow::change_for(&e.ctx(true), Kind::Controller, Goal::Install, true, None, Some(checked.unit)).unwrap_err();
+    let err = flow::change_for(
+        &e.ctx(true),
+        Kind::Controller,
+        Goal::Install,
+        true,
+        None,
+        &Expect { unit: Some(checked.unit), ..Default::default() },
+    )
+    .unwrap_err();
     assert!(msg(err).contains("isn't the one that was checked"));
     assert_eq!(e.flash(0), before);
     assert_eq!(e.mode(0), SMode::App);
     // The unit that was checked is accepted.
     let again = flow::change(&e.ctx(true), Kind::Controller, Goal::Install, false, None).unwrap();
-    assert!(flow::change_for(&e.ctx(true), Kind::Controller, Goal::Install, true, None, Some(again.unit)).unwrap().wrote);
+    assert!(
+        flow::change_for(
+            &e.ctx(true),
+            Kind::Controller,
+            Goal::Install,
+            true,
+            None,
+            &Expect { unit: Some(again.unit), target: Some(again.target) }
+        )
+        .unwrap()
+        .wrote
+    );
 }
 
 #[test]
@@ -495,4 +517,56 @@ fn backups_are_never_overwritten() {
     let b = e.store.save("controller", b"two").unwrap();
     assert_ne!(a, b);
     assert_eq!(std::fs::read(a).unwrap(), b"one");
+}
+
+#[test]
+fn a_replacement_unit_that_fails_planning_is_not_restarted_either() {
+    // The unit that takes the checked one's place in update mode has no backup at all, so planning would fail for it.
+    let e = env("c-swap-nobackup", |f| vec![controller_dev(f, &f.c_stock, 109)]);
+    e.store.save("controller", &e.flash(0)).unwrap();
+    let mut other = e.flash(0);
+    other[c::MAC_SECTOR as usize + 8] ^= 1;
+    e.with(0, |d| d.swap_on_boot = Some(other.clone()));
+    assert!(flow::change(&e.ctx(true), Kind::Controller, Goal::Install, true, None).is_err());
+    assert_eq!(e.flash(0), other);
+    assert_eq!(e.mode(0), SMode::Boot, "an unverified bootloader is left as it is");
+}
+
+#[test]
+fn a_confirmed_restore_writes_only_the_image_that_was_shown() {
+    let e = env("c-shown", |f| vec![controller_dev(f, &f.c_stock, 109)]);
+    e.store.save("controller", &e.flash(0)).unwrap();
+    let shown = flow::change(&e.ctx(true), Kind::Controller, Goal::Install, false, None).unwrap();
+    // A different (newer) backup appears before the write is confirmed; "latest backup" would now mean something else.
+    let hand_edited = {
+        let mut b = e.flash(0);
+        b[c::BASE as usize + 1000] ^= 0x01;
+        b
+    };
+    e.store.save("controller", &hand_edited).unwrap();
+    let before = e.flash(0);
+    let r = flow::change_for(&e.ctx(true), Kind::Controller, Goal::RestoreBackup, false, None, &Expect::default()).unwrap();
+    assert_ne!(r.target, shown.target);
+    let err = flow::change_for(
+        &e.ctx(true),
+        Kind::Controller,
+        Goal::RestoreBackup,
+        true,
+        None,
+        &Expect { target: Some(shown.target), ..Default::default() },
+    )
+    .unwrap_err();
+    assert!(msg(err).contains("not the one that was shown"));
+    assert_eq!(e.flash(0), before);
+}
+
+#[test]
+fn only_finished_backups_with_a_recorded_hash_are_eligible() {
+    let e = env("store-ledger", |_| vec![]);
+    let good = e.store.save("dongle", &[7u8; 16]).unwrap();
+    // A file dropped in by hand, with no hash recorded, and a half-written one: neither is a backup.
+    std::fs::write(e.store.dir().join("dongle-1-00.bin"), [8u8; 16]).unwrap();
+    std::fs::write(e.store.dir().join(".dongle-2-00.bin.part"), [9u8; 16]).unwrap();
+    let listed: Vec<_> = e.store.list("dongle", 16).into_iter().map(|b| b.path).collect();
+    assert_eq!(listed, vec![good]);
 }

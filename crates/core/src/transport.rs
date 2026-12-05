@@ -110,15 +110,17 @@ mod usb {
     const OUT_EP: u8 = 0x06;
     const VENDOR_HID_DESCRIPTOR: [u8; 6] = [0x06, 0x7a, 0xff, 0x09, 0x01, 0xa1];
 
-    pub fn list() -> Vec<DeviceInfo> {
-        let Ok(ctx) = rusb::Context::new() else { return vec![] };
-        let Ok(devs) = ctx.devices() else { return vec![] };
-        let mut out = vec![];
+    /// The controllers libusb can describe, and how many 045e:028e devices it sees in all (some may not open).
+    pub fn list() -> (Vec<DeviceInfo>, usize) {
+        let Ok(ctx) = rusb::Context::new() else { return (vec![], 0) };
+        let Ok(devs) = ctx.devices() else { return (vec![], 0) };
+        let (mut out, mut total) = (vec![], 0);
         for d in devs.iter() {
             let Ok(desc) = d.device_descriptor() else { continue };
             if desc.vendor_id() != VID || desc.product_id() != PID {
                 continue;
             }
+            total += 1;
             // Read the HID report descriptor of interface 2 without claiming it.
             let Ok(h) = d.open() else { continue };
             let mut buf = [0u8; 256];
@@ -136,7 +138,7 @@ mod usb {
                 handle: Handle::Usb { bus: d.bus_number(), address: d.address() },
             });
         }
-        out
+        (out, total)
     }
 
     pub struct UsbChannel {
@@ -195,6 +197,19 @@ mod usb {
     }
 }
 
+/// libusb entries to add to the `seen` wired controllers hidraw already shows. Which libusb entry is which hidraw one can't
+/// be told, so only the count is made right: a device libusb sees beyond hidraw's count is added (so two controllers always
+/// count as two and a write is refused). If libusb sees more devices than it can describe, the inventories can't be
+/// matched and this fails closed.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn extra_usb(seen: usize, listed: Vec<DeviceInfo>, total: usize) -> Result<Vec<DeviceInfo>> {
+    let extra = total.saturating_sub(seen);
+    if listed.len() < extra {
+        bail!("Can't open every connected controller to tell them apart. {PERMISSION_HINT}");
+    }
+    Ok(listed.into_iter().take(extra).collect())
+}
+
 /// hidapi everywhere, plus libusb for the wired controller's vendor interface on Linux when hidraw doesn't show it.
 pub struct SystemBackend;
 
@@ -202,12 +217,11 @@ impl Backend for SystemBackend {
     fn list(&self) -> Result<Vec<DeviceInfo>> {
         #[allow(unused_mut)]
         let mut out = HidBackend.list()?;
-        // hidraw may show only some of the wired controllers' vendor interfaces: add what libusb sees beyond that count, so the
-        // number of devices is right and a write with two connected is refused.
         #[cfg(target_os = "linux")]
         {
             let seen = out.iter().filter(|d| (d.vendor, d.product, d.usage_page) == (usb::VID, usb::PID, 0xFF7A)).count();
-            out.extend(usb::list().into_iter().skip(seen));
+            let (listed, total) = usb::list();
+            out.extend(extra_usb(seen, listed, total)?);
         }
         Ok(out)
     }
@@ -218,5 +232,38 @@ impl Backend for SystemBackend {
             Handle::Usb { bus, address } => usb::open(*bus, *address),
             _ => HidBackend.open(dev, report_id),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(bus: u8) -> DeviceInfo {
+        DeviceInfo {
+            vendor: 0x045E,
+            product: 0x028E,
+            usage_page: 0xFF7A,
+            version: 0,
+            name: String::new(),
+            #[cfg(target_os = "linux")]
+            handle: Handle::Usb { bus, address: 1 },
+            #[cfg(not(target_os = "linux"))]
+            handle: Handle::Sim(bus as usize),
+        }
+    }
+
+    #[test]
+    fn libusb_extras_are_counted_and_unmatched_inventories_fail_closed() {
+        // One controller seen by both: nothing to add, even if libusb could not open it.
+        assert!(extra_usb(1, vec![info(1)], 1).unwrap().is_empty());
+        assert!(extra_usb(1, vec![], 1).unwrap().is_empty());
+        // hidraw sees A; libusb sees A and B (whichever it can open): two devices in all.
+        assert_eq!(extra_usb(1, vec![info(2)], 2).unwrap().len(), 1);
+        assert_eq!(extra_usb(1, vec![info(1)], 2).unwrap().len(), 1);
+        // hidraw sees A; libusb sees two but can describe none: the second one can't be identified.
+        assert!(extra_usb(1, vec![], 2).is_err());
+        // Nothing through hidraw and libusb can't open the one it sees.
+        assert!(extra_usb(0, vec![], 1).is_err());
     }
 }

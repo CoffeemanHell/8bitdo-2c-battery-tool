@@ -13,7 +13,8 @@ const TYPE_ULTIMATE_2C: &str = "75";
 /// Bank A of firmware 1.09: the .dat file without its 0x1C-byte header.
 pub fn controller_stock() -> Result<Vec<u8>> {
     let net = |e: &dyn std::fmt::Display| Error::msg(format!("Couldn't download the firmware: {e}"));
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(60)).build();
+    // Redirects are followed by hand below, and only within the update server.
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(60)).redirects(0).build();
     let mut body = vec![];
     agent
         .post(&format!("{BASE}/firmware/select"))
@@ -34,19 +35,32 @@ pub fn controller_stock() -> Result<Vec<u8>> {
     if !plain_path(path) {
         bail!("8BitDo's server returned an unexpected download path, so nothing was downloaded.");
     }
-    let mut dat = vec![];
-    agent
-        .get(&format!("{BASE}{path}"))
-        .call()
-        .map_err(|e| net(&e))?
-        .into_reader()
-        .take(1 << 22)
-        .read_to_end(&mut dat)
-        .map_err(|e| net(&e))?;
+    let dat = get_same_origin(&agent, path).map_err(|e| net(&e))?;
     if hex(&sha256(&dat)) != STOCK_DAT_SHA256 || dat.len() < 0x1C {
         bail!("The downloaded file's checksum is not firmware 1.09's, so it was not used.");
     }
     Ok(dat[0x1C..].to_vec())
+}
+
+/// GET `path` on the update server, following at most 4 redirects and only to a plain path on that same server.
+fn get_same_origin(agent: &ureq::Agent, path: &str) -> std::result::Result<Vec<u8>, String> {
+    let mut url = format!("{BASE}{path}");
+    for _ in 0..5 {
+        let resp = agent.get(&url).call().map_err(|e| e.to_string())?;
+        match resp.status() {
+            200 => {
+                let mut dat = vec![];
+                resp.into_reader().take(1 << 22).read_to_end(&mut dat).map_err(|e| e.to_string())?;
+                return Ok(dat);
+            }
+            301 | 302 | 303 | 307 | 308 => match resp.header("Location") {
+                Some(loc) if plain_path(loc) => url = format!("{BASE}{loc}"),
+                _ => return Err("the server redirected to another address, which was refused".into()),
+            },
+            s => return Err(format!("the server answered with status {s}")),
+        }
+    }
+    Err("too many redirects".into())
 }
 
 /// A path on the same server: not `@host/...`, `//host/...` or anything with a backslash or space.
