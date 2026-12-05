@@ -98,7 +98,16 @@ jobs:
           SHA: ${{ github.sha }}
           REPO: ${{ github.repository }}
         run: |
-          gh release delete latest --repo "$REPO" --cleanup-tag --yes || true
-          gh release create latest dist/* --repo "$REPO" --prerelease --target "$SHA" \
-            --title "Latest build (${SHA::7})" \
-            --notes "Automatic build of the main branch at ${SHA::7}. A pre-release: it flashes firmware, so back up first, read the README, and prefer a tagged release once one exists. Verify downloads with SHA256SUMS."
+          title="Latest build (${SHA::7})"
+          notes="Automatic build of the main branch at ${SHA::7}. A pre-release: it flashes firmware, so back up first, read the README, and prefer a tagged release once one exists. Verify downloads with SHA256SUMS."
+          if gh release view latest --repo "$REPO" >/dev/null 2>&1; then
+            # Keep the old release until the new assets are up: overwrite in place, then move the tag.
+            gh release upload latest dist/* --repo "$REPO" --clobber
+            gh api -X PATCH "repos/$REPO/git/refs/tags/latest" -f sha="$SHA" -F force=true >/dev/null
+            gh release edit latest --repo "$REPO" --prerelease --title "$title" --notes "$notes"
+            for a in $(gh release view latest --repo "$REPO" --json assets --jq '.assets[].name'); do
+              [ -e "dist/$a" ] || gh release delete-asset latest "$a" --repo "$REPO" --yes
+            done
+          else
+            gh release create latest dist/* --repo "$REPO" --prerelease --target "$SHA" --title "$title" --notes "$notes"
+          fi

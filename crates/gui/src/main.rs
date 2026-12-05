@@ -337,7 +337,7 @@ impl Render for Tool {
                     div().flex().items_center().justify_between().gap_3().child(info).when(several, |d| {
                         d.child(
                             div()
-                                .flex_none()
+                                .max_w_80()
                                 .px_2()
                                 .py_1()
                                 .rounded_md()
@@ -347,7 +347,7 @@ impl Render for Tool {
                                 .text_xs()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(rgb(BAD))
-                                .child("⚠ Two devices connected: unplug one"),
+                                .child("⚠ Two devices connected: unplug one, then press Refresh"),
                         )
                     })
                 })
