@@ -1,18 +1,28 @@
 name: Release
 
-# Push a tag such as v0.1.0 to build both platforms and publish a GitHub release.
+# Every push to main builds both platforms and refreshes the rolling "latest" pre-release.
+# Pushing a tag such as v0.1.0 publishes a normal release with generated notes.
 on:
   push:
+    branches: [main]
     tags: ["v*"]
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   build:
-    name: ${{ matrix.os }}
+    name: build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: true
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
@@ -28,28 +38,67 @@ jobs:
             libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libfontconfig-dev libvulkan-dev libasound2-dev
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked
+      # The ref name and commit are passed as environment variables, never spliced into script text.
       - name: Package (Linux)
         if: runner.os == 'Linux'
         env:
-          TAG: ${{ github.ref_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          SHA: ${{ github.sha }}
         run: |
-          d="bd2c-${TAG}-linux-x86_64"
-          mkdir -p $d/packaging
-          cp target/release/bd2c target/release/bd2c-cli README.md LICENSE NOTICE.md $d/
-          cp packaging/70-8bitdo-2c.rules $d/packaging/
-          tar czf $d.tar.gz $d
+          if [ "$REF_TYPE" = tag ]; then v="$REF_NAME"; else v="latest-${SHA::7}"; fi
+          d="bd2c-${v}-linux-x86_64"
+          mkdir -p "$d/packaging"
+          cp target/release/bd2c target/release/bd2c-cli README.md LICENSE NOTICE.md "$d/"
+          cp packaging/70-8bitdo-2c.rules "$d/packaging/"
+          mkdir -p dist && tar czf "dist/$d.tar.gz" "$d"
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          TAG: ${{ github.ref_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          SHA: ${{ github.sha }}
         run: |
-          $d = "bd2c-$($env:TAG)-windows-x86_64"
+          $v = if ($env:REF_TYPE -eq 'tag') { $env:REF_NAME } else { "latest-$($env:SHA.Substring(0,7))" }
+          $d = "bd2c-$v-windows-x86_64"
           New-Item -ItemType Directory $d | Out-Null
           Copy-Item target/release/bd2c.exe, target/release/bd2c-cli.exe, README.md, LICENSE, NOTICE.md $d
-          Compress-Archive $d "$d.zip"
-      - uses: softprops/action-gh-release@v2
+          New-Item -ItemType Directory dist -Force | Out-Null
+          Compress-Archive $d "dist/$d.zip"
+      - uses: actions/upload-artifact@v4
         with:
-          files: |
-            bd2c-*.tar.gz
-            bd2c-*.zip
+          name: dist-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Publish a tagged release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release create "$TAG" dist/* --repo "$REPO" --title "$TAG" --generate-notes --verify-tag
+      - name: Refresh the rolling latest pre-release
+        if: github.ref_type == 'branch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release delete latest --repo "$REPO" --cleanup-tag --yes || true
+          gh release create latest dist/* --repo "$REPO" --prerelease --target "$SHA" \
+            --title "Latest build (${SHA::7})" \
+            --notes "Automatic build of the main branch at ${SHA::7}. A pre-release: it flashes firmware, so back up first, read the README, and prefer a tagged release once one exists. Verify downloads with SHA256SUMS."
