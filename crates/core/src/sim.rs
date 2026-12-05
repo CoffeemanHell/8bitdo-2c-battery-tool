@@ -310,6 +310,15 @@ fn ensure_backup_takes_one_only_when_missing() {
 }
 
 #[test]
+fn ensure_backup_saves_unrecognised_firmware_despite_older_backup() {
+    let e = env("c-ensure-unk", |f| vec![controller_dev(f, &f.c_stock, 109)]);
+    e.store.save("controller", &e.flash(0)).unwrap();
+    e.with(0, |d| d.flash[0x8000] ^= 1); // the bank no longer matches any known image
+    let saved = flow::ensure_backup(&e.ctx(false), Kind::Controller).unwrap().expect("current image isn't in any backup");
+    assert!(saved.unrecognised);
+}
+
+#[test]
 fn backup_must_be_of_the_same_unit() {
     let e = env("c-unit", |f| vec![controller_dev(f, &f.c_stock, 109)]);
     let mut other = e.flash(0);

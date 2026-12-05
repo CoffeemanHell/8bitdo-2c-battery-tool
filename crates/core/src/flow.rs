@@ -417,14 +417,15 @@ impl Saved {
     }
 }
 
-/// The backup a write needs, taken only when the unit has none (a unit that already has one gets no extra copy).
+/// The backup a write needs, taken when the unit has none, or when it runs firmware this app doesn't recognise (an
+/// older backup doesn't hold that image). A unit with a backup and recognised firmware gets no extra copy.
 /// `None`: nothing was taken, either because one exists, an update is staged, or there isn't exactly one device of
 /// this kind (the checks that follow say why).
 pub fn ensure_backup(ctx: &Ctx, k: Kind) -> Result<Option<Saved>> {
     let all = scan(ctx)?;
     let [s] = all.as_slice() else { return Ok(None) };
     // A staged update is refused by the checks that follow: no image is exported for an operation that cannot go ahead.
-    if s.kind != Some(k) || s.backups > 0 || s.staged_update {
+    if s.kind != Some(k) || s.staged_update || (s.backups > 0 && s.state != Some(FwState::Unknown)) {
         return Ok(None);
     }
     let path = backup(ctx, k)?;
@@ -467,7 +468,7 @@ fn plan(ctx: &Ctx, dev: &mut Dev, k: Kind, goal: Goal, given_stock: Option<&[u8]
     }
     if backups.is_empty() {
         bail!(
-            "There's no backup of this {}. Check again with it connected on its own: the app takes the backup first. Nothing was written.",
+            "There's no backup of this {}. Check again with it connected on its own: the app takes the backup first (the CLI `backup` command does the same). Nothing was written.",
             name(k)
         );
     }
