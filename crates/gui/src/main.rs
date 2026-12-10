@@ -174,7 +174,7 @@ impl Tool {
             cx,
             move |ctx| -> Result<Checked, Error> {
                 // The same-unit backup the write requires is taken here, once, when the unit has none.
-                let saved = if goal == Goal::RestoreBackup { None } else { flow::ensure_backup(ctx, kind)? };
+                let saved = flow::ensure_backup_for(ctx, kind, goal)?;
                 // A new backup changes the unit's count: read the devices again rather than guess which row it belongs to.
                 let devices = saved.as_ref().and_then(|_| flow::scan(ctx).ok());
                 Ok((saved, flow::change_for(ctx, kind, goal, false, stock.as_deref().map(|v| v.as_slice()), &expect), devices))

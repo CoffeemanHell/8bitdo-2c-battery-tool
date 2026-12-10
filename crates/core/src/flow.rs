@@ -102,10 +102,6 @@ fn name(k: Kind) -> &'static str {
     }
 }
 
-fn prefix(k: Kind) -> &'static str {
-    name(k)
-}
-
 fn flash_size(k: Kind) -> usize {
     match k {
         Kind::Controller => c::FLASH_SIZE,
@@ -225,7 +221,7 @@ fn same_unit(k: Kind, unit: &[u8], backup: &[u8]) -> bool {
 }
 
 fn unit_backups(ctx: &Ctx, k: Kind, unit: &[u8]) -> Vec<Backup> {
-    ctx.store.list(prefix(k), flash_size(k)).into_iter().filter(|b| same_unit(k, unit, &b.data)).collect()
+    ctx.store.list(name(k), flash_size(k)).into_iter().filter(|b| same_unit(k, unit, &b.data)).collect()
 }
 
 /// A staged update would replace what is written at the next start.
@@ -384,9 +380,14 @@ pub fn scan(ctx: &Ctx) -> Result<Vec<Status>> {
 
 /// The whole flash, read twice and compared, kept in the store. Read-only: the device is left as it is.
 pub fn backup(ctx: &Ctx, k: Kind) -> Result<std::path::PathBuf> {
-    let r = backup_inner(ctx, k);
+    backup_image(ctx, k).map(|(path, _)| path)
+}
+
+/// `backup`, and the image that was saved.
+fn backup_image(ctx: &Ctx, k: Kind) -> Result<(std::path::PathBuf, Vec<u8>)> {
+    let r = read_flash(ctx, k).and_then(|img| Ok((ctx.store.save(name(k), &img)?, img)));
     match &r {
-        Ok(p) => ctx.store.log(&format!(
+        Ok((p, _)) => ctx.store.log(&format!(
             "backup {} ok: {}",
             name(k),
             p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
@@ -417,6 +418,16 @@ impl Saved {
     }
 }
 
+/// `ensure_backup` for a goal. Restoring a backup is the way out of trouble, so there a failed backup doesn't stop it.
+pub fn ensure_backup_for(ctx: &Ctx, k: Kind, goal: Goal) -> Result<Option<Saved>> {
+    let r = ensure_backup(ctx, k);
+    if goal == Goal::RestoreBackup {
+        Ok(r.unwrap_or(None))
+    } else {
+        r
+    }
+}
+
 /// The backup a write needs, taken when the unit has none, or when it runs firmware this app doesn't recognise (an
 /// older backup doesn't hold that image, and an identical one isn't saved twice). A unit with a backup and recognised firmware gets no extra copy.
 /// `None`: nothing was taken, either because one exists, an update is staged, or there isn't exactly one device of
@@ -428,23 +439,20 @@ pub fn ensure_backup(ctx: &Ctx, k: Kind) -> Result<Option<Saved>> {
     if s.kind != Some(k) || s.staged_update || (s.backups > 0 && s.state != Some(FwState::Unknown)) {
         return Ok(None);
     }
-    let path = if s.backups > 0 {
-        // Unrecognised firmware with an older backup: save the image only if no backup holds it already.
-        let img = read_flash(ctx, k)?;
-        if ctx.store.list(prefix(k), flash_size(k)).iter().any(|b| b.data == img) {
+    if s.backups > 0 {
+        // Unrecognised firmware with an older backup: one pass over bank A, saved only if no backup holds that bank already.
+        let (base, size) = bank(k);
+        let (_, mut dev) = target_device(ctx, k)?;
+        let cur = dev.read(ctx, base, size, "read")?;
+        let (lo, hi) = (base as usize, base as usize + size);
+        if ctx.store.list(name(k), flash_size(k)).iter().any(|b| b.data[lo..hi] == cur[..]) {
             return Ok(None);
         }
-        let p = ctx.store.save(prefix(k), &img)?;
-        ctx.store.log(&format!("backup {} ok: {}", name(k), p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
-        p
-    } else {
-        backup(ctx, k)?
-    };
+    }
     // Classified from the image that was saved, not from the earlier scan (the unit could have been swapped).
+    let (path, img) = backup_image(ctx, k)?;
     let (base, size) = bank(k);
-    let unrecognised = std::fs::read(&path)
-        .map(|d| d.len() < base as usize + size || classify(patch_of(ctx, k), &d[base as usize..base as usize + size]) == FwState::Unknown)
-        .unwrap_or(true);
+    let unrecognised = classify(patch_of(ctx, k), &img[base as usize..base as usize + size]) == FwState::Unknown;
     Ok(Some(Saved { path, unrecognised }))
 }
 
@@ -457,10 +465,6 @@ fn read_flash(ctx: &Ctx, k: Kind) -> Result<Vec<u8>> {
         bail!("The two reads of the {}'s memory differ, so nothing was saved. Try again with another cable or USB port.", name(k));
     }
     Ok(a)
-}
-
-fn backup_inner(ctx: &Ctx, k: Kind) -> Result<std::path::PathBuf> {
-    ctx.store.save(prefix(k), &read_flash(ctx, k)?)
 }
 
 // ---------------------------------------------------------------- change (install / restore)
@@ -483,7 +487,7 @@ fn plan(ctx: &Ctx, dev: &mut Dev, k: Kind, goal: Goal, given_stock: Option<&[u8]
     }
     if backups.is_empty() {
         bail!(
-            "There's no backup of this {}. Check again with it connected on its own: the app takes the backup first (the CLI `backup` command does the same). Nothing was written.",
+            "There's no backup of this {}. Check again with it connected on its own: the app takes the backup first. Nothing was written.",
             name(k)
         );
     }

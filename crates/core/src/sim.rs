@@ -317,6 +317,23 @@ fn ensure_backup_saves_unrecognised_firmware_despite_older_backup() {
     let saved = flow::ensure_backup(&e.ctx(false), Kind::Controller).unwrap().expect("current image isn't in any backup");
     assert!(saved.unrecognised);
     assert!(flow::ensure_backup(&e.ctx(false), Kind::Controller).unwrap().is_none(), "same image is already saved");
+    // Only bank A decides: a change elsewhere in the flash is not a new firmware.
+    e.with(0, |d| d.flash[0x50000] ^= 1);
+    assert!(flow::ensure_backup(&e.ctx(false), Kind::Controller).unwrap().is_none(), "same bank A is already saved");
+    // Restoring a backup saves the unrecognised image too, once.
+    e.with(0, |d| d.flash[0x8001] ^= 1);
+    assert!(flow::ensure_backup_for(&e.ctx(false), Kind::Controller, Goal::RestoreBackup).unwrap().is_some());
+    assert!(flow::ensure_backup_for(&e.ctx(false), Kind::Controller, Goal::RestoreBackup).unwrap().is_none());
+}
+
+#[test]
+fn ensure_backup_takes_nothing_for_two_devices_or_a_staged_update() {
+    let e = env("two-ensure", |f| vec![controller_dev(f, &f.c_stock, 109), dongle_dev(&f.d_stock)]);
+    assert!(flow::ensure_backup(&e.ctx(false), Kind::Controller).unwrap().is_none());
+    let e = env("staged-ensure", |f| vec![controller_dev(f, &f.c_stock, 109)]);
+    e.with(0, |d| d.flash[c::UPDATE_RECORD as usize + 0x18..][..4].copy_from_slice(&[1, 2, 3, 4]));
+    assert!(flow::ensure_backup(&e.ctx(false), Kind::Controller).unwrap().is_none());
+    assert!(e.store.list("controller", c::FLASH_SIZE).is_empty());
 }
 
 #[test]

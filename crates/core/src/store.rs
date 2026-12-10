@@ -85,7 +85,14 @@ impl Store {
                 match std::fs::hard_link(&part, &path) {
                     Ok(()) => break (name, path),
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
-                    Err(e) => return Err(io(e)),
+                    Err(e) => {
+                        let hint = if e.kind() == std::io::ErrorKind::AlreadyExists {
+                            ""
+                        } else {
+                            " (this folder may not support hard links, as on FAT/exFAT drives and some network shares: copy the program to another folder)"
+                        };
+                        return Err(crate::error::Error::msg(format!("Can't save the backup in {}: {e}{hint}", self.dir.display())));
+                    }
                 }
             };
             published = Some(path);
