@@ -104,7 +104,7 @@ jobs:
           else
             sums=SHA256SUMS
           fi
-          cd dist && sha256sum * > "$sums" && cat "$sums"
+          cd dist && sha256sum -- * > "$sums" && cat "$sums"
       - name: Publish a tagged release
         if: github.ref_type == 'tag'
         env:

@@ -7,7 +7,11 @@ use bd2c_core::flow::{self, Ctx, Expect, FwState, Goal, Kind, Patches, Status};
 use bd2c_core::store::Store;
 use bd2c_core::transport::SystemBackend;
 use bd2c_core::{fetch, Error};
-use gpui::{prelude::*, *};
+use gpui::prelude::*;
+use gpui::{
+    div, px, relative, rgb, rgba, size, App, Application, Bounds, Context, Div, FontWeight, TitlebarOptions, Window, WindowBounds,
+    WindowOptions,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -177,7 +181,7 @@ impl Tool {
                 let saved = flow::ensure_backup_for(ctx, kind, goal)?;
                 // A new backup changes the unit's count: read the devices again rather than guess which row it belongs to.
                 let devices = saved.as_ref().and_then(|_| flow::scan(ctx).ok());
-                Ok((saved, flow::change_for(ctx, kind, goal, false, stock.as_deref().map(|v| v.as_slice()), &expect), devices))
+                Ok((saved, flow::change_for(ctx, kind, goal, false, stock.as_deref().map(Vec::as_slice), &expect), devices))
             },
             move |this, r, _| {
                 let (saved, r, devices) = match r {
@@ -220,7 +224,7 @@ impl Tool {
         self.start(
             "Writing. Don't unplug anything…",
             cx,
-            move |ctx| flow::change_for(ctx, p.kind, p.goal, true, stock.as_deref().map(|v| v.as_slice()), &p.expect),
+            move |ctx| flow::change_for(ctx, p.kind, p.goal, true, stock.as_deref().map(Vec::as_slice), &p.expect),
             |this, r, cx| {
                 this.writing = false;
                 this.message = Some(match r {
@@ -361,15 +365,14 @@ impl Render for Tool {
                     };
                     let version = s.version.map(|v| format!(", firmware {:.2}", f64::from(v) / 100.0)).unwrap_or_default();
                     let staged = if s.staged_update { " A firmware update is staged." } else { "" };
-                    let info = div().flex().items_start().gap_2().child(div().pt_1p5().child(dot(color))).child(
+                    div().flex().items_start().gap_2().child(div().pt_1p5().child(dot(color))).child(
                         div().flex().flex_col().child(div().text_sm().child(format!("{} ({mode})", kind_name(s.kind)))).child(
                             div().text_xs().text_color(rgb(MUTED)).child(match s.state {
                                 None => s.note.clone(),
                                 st => format!("{}{version}. Backups of this unit: {}.{staged}", state_name(st), s.backups),
                             }),
                         ),
-                    );
-                    info
+                    )
                 })
                 .collect()
         };
@@ -395,7 +398,7 @@ impl Render for Tool {
                     .border_b_1()
                     .border_color(rgb(BORDER))
                     .child(div().font_weight(FontWeight::MEDIUM).child("8BitDo Ultimate 2C battery tool"))
-                    .child(button("refresh", "Refresh", idle, Style::Subtle, cx, |this, cx| this.refresh(cx))),
+                    .child(button("refresh", "Refresh", idle, Style::Subtle, cx, Tool::refresh)),
             )
             // content
             .child(
