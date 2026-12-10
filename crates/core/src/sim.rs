@@ -65,76 +65,93 @@ impl Backend for Sim {
     }
 }
 
+fn u32at(b: &[u8]) -> u32 {
+    u32::from_le_bytes(b.try_into().unwrap())
+}
+
+impl SimDev {
+    /// The running device: a read (0x05) is answered; "enter update mode" (0x51) restarts it into the bootloader.
+    fn app(&mut self, r: &Report) -> Option<[u8; 64]> {
+        if r[2] != 0x05 {
+            if r[2] == 0 && r[3] == 0x51 {
+                self.enter_boot();
+            }
+            return None;
+        }
+        let mut out = [0u8; 64];
+        let (n, addr) = (u16::from_le_bytes([r[6], r[7]]) as usize, u32at(&r[14..18]) as usize);
+        out[..3].copy_from_slice(&[2, 5, 0]);
+        out[4] = 5;
+        out[6..8].copy_from_slice(&(n as u16).to_le_bytes());
+        out[14..18].copy_from_slice(&(addr as u32).to_le_bytes());
+        out[18..18 + n].copy_from_slice(&self.flash[addr..addr + n]);
+        Some(out)
+    }
+
+    fn enter_boot(&mut self) {
+        self.mode = SMode::Boot;
+        if let Some(other) = self.swap_on_boot.take() {
+            self.flash = other;
+        }
+        if self.stage_on_boot {
+            let rec = if self.kind == Kind::Controller { c::UPDATE_RECORD } else { d::RECORD } as usize;
+            let magic: [u8; 4] = if self.kind == Kind::Controller { [1, 2, 3, 4] } else { 0xAEB14D6Cu32.to_le_bytes() };
+            self.flash[rec + 0x18..rec + 0x1C].copy_from_slice(&magic);
+            self.flash[rec + 0x20..rec + 0x24].copy_from_slice(&0x1000u32.to_le_bytes());
+        }
+    }
+
+    /// The bootloader: 5 read, 4 erase, 3 write, 8 identify, 7 restart.
+    fn boot(&mut self, r: &Report) -> Option<[u8; 64]> {
+        let mut out = [0u8; 64];
+        let cmd = r[1];
+        let (param, addr) = (u32at(&r[9..13]), u32at(&r[13..17]));
+        out[..3].copy_from_slice(&[0, 5, 0]);
+        out[4] = cmd;
+        out[14..18].copy_from_slice(&addr.to_le_bytes());
+        match cmd {
+            5 => {
+                let n = param as usize;
+                out[6..8].copy_from_slice(&(n as u16).to_le_bytes());
+                let len = self.flash.len();
+                for i in 0..n {
+                    out[18 + i] = self.flash[(addr as usize + i) % len]; // the dongle's flash aliases above its size
+                }
+            }
+            4 => self.flash[addr as usize..(addr + param) as usize].fill(0xFF),
+            3 => self.write(r, addr),
+            8 => {
+                out[6..8].copy_from_slice(&[2, 0]);
+                let id = if self.kind == Kind::Controller { 0x301Bu16 } else { 0x301C };
+                out[18..20].copy_from_slice(&id.to_le_bytes());
+            }
+            7 => {
+                self.mode = SMode::App;
+                return None;
+            }
+            _ => return None,
+        }
+        Some(out)
+    }
+
+    fn write(&mut self, r: &Report, addr: u32) {
+        let n = u16::from_le_bytes([r[5], r[6]]) as usize;
+        assert_eq!(crc16(&r[17..17 + n]), u16::from_le_bytes([r[7], r[8]]));
+        self.writes.push((addr, n));
+        for i in 0..n {
+            let b = if self.corrupt_write && i == 0 { r[17] ^ 0xFF } else { r[17 + i] };
+            self.flash[addr as usize + i] &= b; // flash can only clear bits until it is erased
+        }
+    }
+}
+
 impl Channel for SimChannel {
     fn xfer(&mut self, r: &Report, _t: Duration, accept: &dyn Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
         let mut devs = self.sim.0.lock().unwrap();
         let dev = &mut devs[self.idx];
-        let mut out = [0u8; 64];
-        let u32at = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
         let reply = match dev.mode {
-            SMode::App if r[0] == 0x81 && r[1] == 0x05 => {
-                if r[2] == 0x05 {
-                    let (n, addr) = (u16::from_le_bytes([r[6], r[7]]) as usize, u32at(&r[14..18]) as usize);
-                    out[..3].copy_from_slice(&[2, 5, 0]);
-                    out[4] = 5;
-                    out[6..8].copy_from_slice(&(n as u16).to_le_bytes());
-                    out[14..18].copy_from_slice(&(addr as u32).to_le_bytes());
-                    out[18..18 + n].copy_from_slice(&dev.flash[addr..addr + n]);
-                    Some(out)
-                } else {
-                    if r[2] == 0 && r[3] == 0x51 {
-                        dev.mode = SMode::Boot;
-                        if let Some(other) = dev.swap_on_boot.take() {
-                            dev.flash = other;
-                        }
-                        if dev.stage_on_boot {
-                            let rec = if dev.kind == Kind::Controller { c::UPDATE_RECORD } else { d::RECORD } as usize;
-                            let magic: [u8; 4] = if dev.kind == Kind::Controller { [1, 2, 3, 4] } else { 0xAEB14D6Cu32.to_le_bytes() };
-                            dev.flash[rec + 0x18..rec + 0x1C].copy_from_slice(&magic);
-                            dev.flash[rec + 0x20..rec + 0x24].copy_from_slice(&0x1000u32.to_le_bytes());
-                        }
-                    }
-                    None
-                }
-            }
-            SMode::Boot if r[0] == 5 => {
-                let cmd = r[1];
-                let (param, addr) = (u32at(&r[9..13]), u32at(&r[13..17]));
-                out[..3].copy_from_slice(&[0, 5, 0]);
-                out[4] = cmd;
-                out[14..18].copy_from_slice(&addr.to_le_bytes());
-                let len = dev.flash.len();
-                match cmd {
-                    5 => {
-                        let n = param as usize;
-                        out[6..8].copy_from_slice(&(n as u16).to_le_bytes());
-                        for i in 0..n {
-                            out[18 + i] = dev.flash[(addr as usize + i) % len]; // the dongle's flash aliases above its size
-                        }
-                    }
-                    4 => dev.flash[addr as usize..(addr + param) as usize].fill(0xFF),
-                    3 => {
-                        let n = u16::from_le_bytes([r[5], r[6]]) as usize;
-                        assert_eq!(crc16(&r[17..17 + n]), u16::from_le_bytes([r[7], r[8]]));
-                        dev.writes.push((addr, n));
-                        for i in 0..n {
-                            let b = if dev.corrupt_write && i == 0 { r[17] ^ 0xFF } else { r[17 + i] };
-                            dev.flash[addr as usize + i] &= b; // flash can only clear bits until it is erased
-                        }
-                    }
-                    8 => {
-                        out[6..8].copy_from_slice(&[2, 0]);
-                        let id = if dev.kind == Kind::Controller { 0x301Bu16 } else { 0x301C };
-                        out[18..20].copy_from_slice(&id.to_le_bytes());
-                    }
-                    7 => {
-                        dev.mode = SMode::App;
-                        return None;
-                    }
-                    _ => return None,
-                }
-                Some(out)
-            }
+            SMode::App if r[0] == 0x81 && r[1] == 0x05 => dev.app(r),
+            SMode::Boot if r[0] == 5 => dev.boot(r),
             _ => None,
         };
         reply.filter(|a| accept(a)).map(|a| a.to_vec())
@@ -317,6 +334,23 @@ fn ensure_backup_saves_unrecognised_firmware_despite_older_backup() {
     let saved = flow::ensure_backup(&e.ctx(false), Kind::Controller).unwrap().expect("current image isn't in any backup");
     assert!(saved.unrecognised);
     assert!(flow::ensure_backup(&e.ctx(false), Kind::Controller).unwrap().is_none(), "same image is already saved");
+    // Only bank A decides: a change elsewhere in the flash is not a new firmware.
+    e.with(0, |d| d.flash[0x50000] ^= 1);
+    assert!(flow::ensure_backup(&e.ctx(false), Kind::Controller).unwrap().is_none(), "same bank A is already saved");
+    // Restoring a backup saves the unrecognised image too, once.
+    e.with(0, |d| d.flash[0x8001] ^= 1);
+    assert!(flow::ensure_backup_for(&e.ctx(false), Kind::Controller, Goal::RestoreBackup).unwrap().is_some());
+    assert!(flow::ensure_backup_for(&e.ctx(false), Kind::Controller, Goal::RestoreBackup).unwrap().is_none());
+}
+
+#[test]
+fn ensure_backup_takes_nothing_for_two_devices_or_a_staged_update() {
+    let e = env("two-ensure", |f| vec![controller_dev(f, &f.c_stock, 109), dongle_dev(&f.d_stock)]);
+    assert!(flow::ensure_backup(&e.ctx(false), Kind::Controller).unwrap().is_none());
+    let e = env("staged-ensure", |f| vec![controller_dev(f, &f.c_stock, 109)]);
+    e.with(0, |d| d.flash[c::UPDATE_RECORD as usize + 0x18..][..4].copy_from_slice(&[1, 2, 3, 4]));
+    assert!(flow::ensure_backup(&e.ctx(false), Kind::Controller).unwrap().is_none());
+    assert!(e.store.list("controller", c::FLASH_SIZE).is_empty());
 }
 
 #[test]

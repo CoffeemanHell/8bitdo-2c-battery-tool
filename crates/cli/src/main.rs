@@ -9,12 +9,12 @@ use std::time::Duration;
 
 const USAGE: &str = "usage:
   bd2c-cli devices
-  bd2c-cli backup  <controller|dongle>      (install and restore original take one first when the unit has none)
+  bd2c-cli backup  <controller|dongle>      (install and restore take one first when the unit has none)
   bd2c-cli install <controller|dongle> [--write --accept-disclaimer] [--download]
   bd2c-cli restore <controller|dongle> <original|backup> [--write --accept-disclaimer] [--download]
   bd2c-cli make-patch <controller|dongle> <base-address> <stock.bin> <patched.bin> <out.patch>   (maintainers; no device)
-The device commands are a dry run (checks only) unless --write is given; make-patch writes <out.patch>
-and touches no device. --download fetches 8BitDo's original controller firmware 1.09 if no copy is stored locally. Run it with one device connected: the controller by USB cable, or the
+The device commands never write to the device without --write (install and restore may still save a backup
+into bd2c-data/); make-patch writes <out.patch> and touches no device. --download fetches 8BitDo's original controller firmware 1.09 if no copy is stored locally. Run it with one device connected: the controller by USB cable, or the
 dongle alone with the controller off.";
 
 fn main() {
@@ -91,10 +91,8 @@ fn main() {
                     _ => return Err(Error::msg(USAGE)),
                 };
                 let write = flag("--write");
-                if goal != Goal::RestoreBackup {
-                    if let Some(saved) = flow::ensure_backup(&ctx, k)? {
-                        eprintln!("\n{}", saved.note());
-                    }
+                if let Some(saved) = flow::ensure_backup_for(&ctx, k, goal)? {
+                    eprintln!("\n{}", saved.note());
                 }
                 let mut r = flow::change(&ctx, k, goal, write, None);
                 if let (Err(Error::NeedStock { unit }), true) = (&r, flag("--download")) {

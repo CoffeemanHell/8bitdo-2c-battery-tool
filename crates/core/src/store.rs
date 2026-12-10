@@ -22,7 +22,8 @@ impl Store {
     /// `bd2c-data/backups` next to the program's own executable: the app keeps everything it makes there and writes
     /// nothing anywhere else on the system. (If the executable's folder can't be found, the current directory is used.)
     pub fn default_location() -> Store {
-        let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(|| PathBuf::from("."));
+        let exe_dir =
+            std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
         Store::new(exe_dir.join("bd2c-data").join("backups"))
     }
 
@@ -48,7 +49,7 @@ impl Store {
     /// if it can't be removed).
     pub fn save(&self, prefix: &str, data: &[u8]) -> Result<PathBuf> {
         let io = |e: std::io::Error| crate::error::Error::msg(format!("Can't save the backup in {}: {e}", self.dir.display()));
-        let existing = self.dir.ancestors().find(|a| a.exists()).map(|a| a.to_path_buf());
+        let existing = self.dir.ancestors().find(|a| a.exists()).map(std::path::Path::to_path_buf);
         std::fs::create_dir_all(&self.dir).map_err(io)?;
         #[cfg(unix)]
         {
@@ -85,7 +86,14 @@ impl Store {
                 match std::fs::hard_link(&part, &path) {
                     Ok(()) => break (name, path),
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
-                    Err(e) => return Err(io(e)),
+                    Err(e) => {
+                        let hint = if e.kind() == std::io::ErrorKind::AlreadyExists {
+                            ""
+                        } else {
+                            " (this folder may not support hard links, as on FAT/exFAT drives and some network shares: copy the program to another folder)"
+                        };
+                        return Err(crate::error::Error::msg(format!("Can't save the backup in {}: {e}{hint}", self.dir.display())));
+                    }
                 }
             };
             published = Some(path);
@@ -143,7 +151,7 @@ impl Store {
     pub fn list(&self, prefix: &str, len: usize) -> Vec<Backup> {
         let Ok(rd) = std::fs::read_dir(&self.dir) else { return vec![] };
         let mut names: Vec<_> = rd
-            .filter_map(|e| e.ok())
+            .filter_map(std::result::Result::ok)
             .filter(|e| {
                 let n = e.file_name().to_string_lossy().into_owned();
                 n.starts_with(&format!("{prefix}-")) && n.ends_with(".bin")
